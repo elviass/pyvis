@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart' show compute;
 
 import 'runtime_adapter.dart';
+import 'session_log.dart';
 
 Map<String, dynamic> _decode(String line) =>
     jsonDecode(line) as Map<String, dynamic>;
@@ -27,6 +28,19 @@ class PythonJsonWorker {
   Future<void>? _starting;
   bool _disposed = false;
   int _id = 0;
+  int _launchCount = 0;
+
+  void _diagnostic(String event, [LogEntry fields = const {}]) {
+    SessionLog.instance.detail(
+        event,
+        {
+          'worker':
+              module == 'pyvis_runtime.blueprint' ? 'blueprint' : 'editor',
+          ...fields,
+        },
+        attachRun: false);
+  }
+
   final _pending = <int, Completer<Map<String, dynamic>>>{};
 
   Future<void> warmUp() async {
@@ -53,6 +67,8 @@ class PythonJsonWorker {
         !Platform.isLinux) {
       throw UnsupportedError('此平台的 Python 解析桥尚未提供');
     }
+    final elapsed = Stopwatch()..start();
+    _diagnostic('service_worker_starting', {'restart': _launchCount++ > 0});
     final process = await Process.start(
       RuntimeAdapter.pythonExecutable,
       ['-X', 'utf8', '-u', '-m', module],
@@ -63,6 +79,8 @@ class PythonJsonWorker {
       throw StateError('$label已关闭');
     }
     _process = process;
+    _diagnostic(
+        'service_worker_started', {'duration_ms': elapsed.elapsedMilliseconds});
     final stderr = StringBuffer();
     process.stderr
         .transform(const Utf8Decoder(allowMalformed: true))
@@ -77,7 +95,9 @@ class PythonJsonWorker {
             : _decode(line));
     final drained = stdout.forEach((response) {
       if (_process == process) {
-        _pending.remove(response['id'])?.complete(response);
+        final id = response['id'];
+        if (id is int) _diagnostic('service_worker_reply', {'worker_seq': id});
+        _pending.remove(id)?.complete(response);
       }
     }).catchError((Object error) {
       if (_process == process) {
@@ -86,6 +106,8 @@ class PythonJsonWorker {
     });
     unawaited(process.exitCode.then((code) async {
       await drained;
+      _diagnostic('service_worker_exited',
+          {'exit_code': code, 'duration_ms': elapsed.elapsedMilliseconds});
       if (_process == process) {
         _stopProcess('Python 解析进程退出（$code）'
             '${stderr.isEmpty ? '' : '：$stderr'}');
@@ -100,12 +122,19 @@ class PythonJsonWorker {
     if (process == null) throw StateError('$label不可用');
     final id = ++_id;
     final reply = Completer<Map<String, dynamic>>();
+    final elapsed = Stopwatch()..start();
+    _diagnostic('service_worker_request', {'worker_seq': id});
     final command = jsonEncode({...payload, 'id': id});
     _pending[id] = reply;
     try {
       process.stdin.writeln(command);
-      return await reply.future.timeout(timeout);
+      final response = await reply.future.timeout(timeout);
+      _diagnostic('service_worker_request_completed',
+          {'worker_seq': id, 'duration_ms': elapsed.elapsedMilliseconds});
+      return response;
     } on TimeoutException {
+      _diagnostic('service_worker_timeout',
+          {'worker_seq': id, 'duration_ms': elapsed.elapsedMilliseconds});
       _pending.remove(id);
       if (_process == process) _stopProcess('$label解析超时');
       rethrow;
@@ -117,7 +146,10 @@ class PythonJsonWorker {
   void _stopProcess(String message) {
     final process = _process;
     _process = null;
-    process?.kill();
+    if (process != null) {
+      _diagnostic('service_worker_stop_requested');
+      process.kill();
+    }
     final pending = _pending.values.toList();
     _pending.clear();
     for (final reply in pending) {

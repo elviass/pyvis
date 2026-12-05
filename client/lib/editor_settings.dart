@@ -2,6 +2,7 @@ import 'learning_ai.dart';
 import 'learning_ai_view.dart';
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'editor_commands.dart';
 
@@ -9,6 +10,7 @@ class EditorPreferences {
   double fontSize;
   bool softWrap, miniMap, lineNumbers, highlightCurrentLine, autoClosePairs;
   bool warnBeforeSharingAiContext;
+  bool deepLogging;
   Set<String> inspections;
   Set<String> dictionaryWords;
   EditorPreferences(
@@ -19,6 +21,7 @@ class EditorPreferences {
       this.highlightCurrentLine = true,
       this.autoClosePairs = true,
       this.warnBeforeSharingAiContext = true,
+      this.deepLogging = false,
       Set<String>? inspections,
       Set<String>? dictionaryWords})
       : inspections = inspections ??
@@ -30,6 +33,7 @@ class EditorPreferences {
               : 14)
           .clamp(10, 28)
           .toDouble(),
+      deepLogging: json['deep_logging'] == true,
       softWrap: json['soft_wrap'] == true,
       miniMap: json['mini_map'] != false,
       lineNumbers: json['line_numbers'] != false,
@@ -48,6 +52,7 @@ class EditorPreferences {
         'inspection_version': 2,
         'dictionary_words': dictionaryWords.toList(),
         'font_size': fontSize,
+        'deep_logging': deepLogging,
         'soft_wrap': softWrap,
         'mini_map': miniMap,
         'line_numbers': lineNumbers,
@@ -56,6 +61,16 @@ class EditorPreferences {
         'warn_before_sharing_ai_context': warnBeforeSharingAiContext,
         'inspections': inspections.toList()
       };
+  static Future<File?> settingsFile() async {
+    if (Platform.environment['FLUTTER_TEST'] == 'true') return null;
+    if (Platform.isAndroid) {
+      final path = await const MethodChannel('dev.pyvis/workspace')
+          .invokeMethod<String>('editorSettingsPath');
+      return path == null ? null : File(path);
+    }
+    return file;
+  }
+
   static File? get file {
     if (Platform.environment['FLUTTER_TEST'] == 'true') return null;
     final home =
@@ -68,14 +83,14 @@ class EditorPreferences {
   }
 
   static Future<EditorPreferences?> load() async {
-    final target = file;
+    final target = await settingsFile();
     if (target == null || !await target.exists()) return null;
     return EditorPreferences.fromJson(
         jsonDecode(await target.readAsString()) as Map);
   }
 
   Future<void> save() async {
-    final target = file;
+    final target = await settingsFile();
     if (target == null) return;
     await target.parent.create(recursive: true);
     await target.writeAsString(jsonEncode(toJson()), flush: true);
@@ -102,6 +117,7 @@ class EditorSettingsDialog extends StatefulWidget {
   final bool aiEnabled;
   final bool mac;
   final int initialPage;
+  final Future<void> Function()? onExportLogs;
   final Future<bool> Function(EditorPreferences)? onApply;
   const EditorSettingsDialog(
       {super.key,
@@ -109,6 +125,7 @@ class EditorSettingsDialog extends StatefulWidget {
       required this.mac,
       this.aiEnabled = false,
       this.onApply,
+      this.onExportLogs,
       this.aiStore,
       this.initialPage = 0});
   @override
@@ -136,6 +153,7 @@ class _EditorSettingsDialogState extends State<EditorSettingsDialog> {
   int historyIndex = 0;
   bool editorExpanded = true;
   bool applying = false;
+  bool exportingLogs = false;
   late Map<String, dynamic> applied;
   List<String> get titles =>
       ['字体', '常规', '检查', Platform.isAndroid ? '触控操作' : '键位', '模型'];
@@ -169,6 +187,7 @@ class _EditorSettingsDialogState extends State<EditorSettingsDialog> {
   bool get modified {
     final inspections = applied['inspections'] as List<String>;
     return draft.fontSize != applied['font_size'] ||
+        draft.deepLogging != applied['deep_logging'] ||
         draft.softWrap != applied['soft_wrap'] ||
         draft.miniMap != applied['mini_map'] ||
         draft.lineNumbers != applied['line_numbers'] ||
@@ -188,6 +207,15 @@ class _EditorSettingsDialogState extends State<EditorSettingsDialog> {
       if (mounted && saved) applied = snapshot;
     } finally {
       if (mounted) setState(() => applying = false);
+    }
+  }
+
+  Future<void> exportLogs() async {
+    setState(() => exportingLogs = true);
+    try {
+      await widget.onExportLogs?.call();
+    } finally {
+      if (mounted) setState(() => exportingLogs = false);
     }
   }
 
@@ -405,6 +433,19 @@ class _EditorSettingsDialogState extends State<EditorSettingsDialog> {
         option('自动补全括号和引号', draft.autoClosePairs,
             (value) => draft.autoClosePairs = value,
             detail: '输入左括号或引号时自动插入配对符号。'),
+        const SizedBox(height: 20),
+        section('日志'),
+        option('开启深度日志', draft.deepLogging,
+            (value) => draft.deepLogging = value,
+            detail: '应用后记录详细耗时、Worker 通信和 Python 执行事件。关闭时仅导出普通日志。'),
+        if (widget.onExportLogs != null)
+          TextButton(
+              onPressed: applying ||
+                      exportingLogs ||
+                      draft.deepLogging != applied['deep_logging']
+                  ? null
+                  : exportLogs,
+              child: Text(exportingLogs ? '正在导出…' : '导出日志')),
       ],
       if (page == 2) ...[
         section('Python 检查'),
@@ -500,7 +541,7 @@ class _EditorSettingsDialogState extends State<EditorSettingsDialog> {
     final narrow = size.width < 650;
     const keywords = [
       '字体 字号 大小 JetBrains Mono font',
-      '常规 显示 软换行 自动换行 行号 高亮 当前行 代码缩略图 输入辅助 括号 引号',
+      '常规 显示 软换行 自动换行 行号 高亮 当前行 代码缩略图 输入辅助 括号 引号 日志 深度日志 导出日志',
       '检查 Python 类型 导入 变量 风格 拼写',
       '触控 操作 手机 保存 运行 节点图 键位 快捷键 macOS Windows',
       '模型 API AI 提供商 服务地址 密钥 学习问答',

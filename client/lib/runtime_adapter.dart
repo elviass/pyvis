@@ -81,8 +81,10 @@ class RuntimeAdapter {
   Process? _process;
   int _generation = 0;
   final void Function(Map<String, dynamic>) onEvent;
-  final void Function(String) onFailure;
-  RuntimeAdapter({required this.onEvent, required this.onFailure});
+  final void Function(String, String, int?) onFailure;
+  final void Function(String, Map<String, Object?>)? onTransport;
+  RuntimeAdapter(
+      {required this.onEvent, required this.onFailure, this.onTransport});
 
   static String get root {
     final prepared = _preparedRoot;
@@ -159,7 +161,8 @@ class RuntimeAdapter {
     }
   }
 
-  Future<void> start(String entry, String project, {bool demo = false}) async {
+  Future<void> start(String entry, String project,
+      {bool demo = false, int? runId}) async {
     stop();
     final generation = _generation;
     if (Platform.isAndroid) await prepareBundledRuntime();
@@ -170,6 +173,8 @@ class RuntimeAdapter {
       throw UnsupportedError('移动端嵌入式运行桥尚未实现');
     }
     final python = pythonExecutable;
+    final startup = Stopwatch()..start();
+    onTransport?.call('worker_starting', {});
     final process = await Process.start(python, [
       '-X',
       'utf8',
@@ -191,6 +196,8 @@ class RuntimeAdapter {
       return;
     }
     _process = process;
+    onTransport
+        ?.call('worker_started', {'duration_ms': startup.elapsedMilliseconds});
     var finished = false;
     final stdoutDone = Completer<void>();
     process.stdout
@@ -204,32 +211,41 @@ class RuntimeAdapter {
                 if (event['kind'] == 'finished') finished = true;
                 onEvent(event);
               } catch (e) {
-                onFailure('执行记录解析失败：$e');
+                onFailure('执行记录解析失败：$e', 'worker_protocol_error', null);
               }
             },
             onDone: () => stdoutDone.complete(),
             onError: (Object error) {
               if (!stdoutDone.isCompleted) stdoutDone.complete();
-              if (_process == process) onFailure('读取执行记录失败：$error');
+              if (_process == process) {
+                onFailure('读取执行记录失败：$error', 'worker_read_error', null);
+              }
             });
     // stderr may contain warnings from libraries or child processes.
     void reportDiagnostic(String text) {
       if (_process == process) onEvent({'kind': 'stderr', 'text': text});
     }
 
-    process.stderr
-        .transform(const Utf8Decoder(allowMalformed: true))
-        .listen(reportDiagnostic,
-            onError: (Object error) => reportDiagnostic('读取运行诊断失败：$error\n'));
+    process.stderr.transform(const Utf8Decoder(allowMalformed: true)).listen(
+        reportDiagnostic,
+        onError: (Object error) => reportDiagnostic('读取运行诊断失败：$error\n'));
     process.exitCode.then((code) async {
       await stdoutDone.future;
-      if (_process == process && !finished) {
-        onFailure('运行进程意外退出（$code），已保留此前的执行记录');
+      if (_process != process) return;
+      onTransport?.call('worker_exited', {
+        'exit_code': code,
+        'duration_ms': startup.elapsedMilliseconds,
+        if (runId != null) 'run_id': runId
+      });
+      if (!finished) {
+        onFailure('运行进程意外退出（$code），已保留此前的执行记录', 'worker_crashed', code);
       }
+      _process = null;
     });
   }
 
   void command(String action, [String? text]) {
+    if (_process != null) onTransport?.call('worker_command', {'kind': action});
     _process?.stdin.writeln(
         jsonEncode({'action': action, if (text != null) 'text': text}));
   }
@@ -238,6 +254,9 @@ class RuntimeAdapter {
     _generation++;
     final process = _process;
     _process = null;
-    process?.kill();
+    if (process != null) {
+      onTransport?.call('worker_stop_requested', {});
+      process.kill();
+    }
   }
 }

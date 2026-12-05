@@ -10,6 +10,7 @@ dependencies:
   re_editor:
     path: vendor/re_editor
   re_highlight: ^0.0.3
+  archive: ^4.0.7
   file_picker: ^10.3.0
   path: ^1.9.0
   material_ui: ^1.11.0

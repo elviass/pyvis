@@ -13,10 +13,18 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        MethodChannel(messenger, "dev.pyvis/session_log").setMethodCallHandler { call, result ->
+            if (call.method == "logRoot") result.success(File(filesDir, "logs").absolutePath)
+            else result.notImplemented()
+        }
         MethodChannel(messenger, "dev.pyvis/workspace", StandardMethodCodec.INSTANCE, messenger.makeBackgroundTaskQueue())
             .setMethodCallHandler { call, result ->
                 if (call.method == "recentProjectsPath") {
                     result.success(File(filesDir, "recent-projects.json").absolutePath)
+                    return@setMethodCallHandler
+                }
+                if (call.method == "editorSettingsPath") {
+                    result.success(File(filesDir, "editor-settings.json").absolutePath)
                     return@setMethodCallHandler
                 }
                 if (call.method != "prepareExamples") {

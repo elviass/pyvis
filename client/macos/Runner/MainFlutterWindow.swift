@@ -2,9 +2,13 @@ import Cocoa
 import FlutterMacOS
 import WebKit
 import Security
+import ObjectiveC
 
 class MainFlutterWindow: NSWindow {
   override func awakeFromNib() {
+    let journal = NativeSessionJournal.shared
+    let windowStart = ProcessInfo.processInfo.systemUptime
+    installFlutterAccessibilityWorkaround()
     let flutterViewController = FlutterViewController()
     let windowFrame = self.frame
     self.contentViewController = flutterViewController
@@ -19,12 +23,103 @@ class MainFlutterWindow: NSWindow {
     (NSApp.delegate as? AppDelegate)?.bindEditorCommands(flutterViewController.engine.binaryMessenger)
     bindAiCredentials(flutterViewController.engine.binaryMessenger)
     bindSourceFile(flutterViewController.engine.binaryMessenger)
+    journal.record("window_created")
+    journal.record("window_creation_timing", durationSince: windowStart, deepOnly: true)
+    let pluginStart = ProcessInfo.processInfo.systemUptime
     RegisterGeneratedPlugins(registry: flutterViewController)
+    journal.record("plugins_registered", durationSince: pluginStart, deepOnly: true)
+    let logChannel = FlutterMethodChannel(
+      name: "dev.pyvis/session_log", binaryMessenger: flutterViewController.engine.binaryMessenger)
+    logChannel.setMethodCallHandler { call, result in
+      if call.method == "sessionPath" { result(journal.directory?.path) }
+      else { result(FlutterMethodNotImplemented) }
+    }
     let graphRegistrar = flutterViewController.registrar(forPlugin: "PyvisComfyCanvas")
     graphRegistrar.register(GraphCanvasFactory(messenger: graphRegistrar.messenger), withId: "dev.pyvis.comfy")
 
     super.awakeFromNib()
   }
+}
+
+final class NativeSessionJournal {
+  static let shared = NativeSessionJournal()
+  let directory: URL?
+  private let deep: Bool
+  private var sequence = 0
+  private let formatter = ISO8601DateFormatter()
+
+  private init() {
+    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    let support = FileManager.default.urls(for: .applicationSupportDirectory,
+                                           in: .userDomainMask).first?
+      .appendingPathComponent("Pyvis", isDirectory: true)
+    let preferences = support?.appendingPathComponent("editor-settings.json")
+    if let preferences, let bytes = try? Data(contentsOf: preferences),
+       let settings = (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any] {
+      deep = settings["deep_logging"] as? Bool ?? false
+    } else {
+      deep = false
+    }
+    let candidate = support?.appendingPathComponent("logs/s-\(UUID().uuidString)", isDirectory: true)
+    if let candidate,
+       (try? FileManager.default.createDirectory(at: candidate,
+                                                 withIntermediateDirectories: true)) != nil {
+      directory = candidate
+    } else {
+      directory = nil
+    }
+    record("native_start", fields: [
+      "version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown",
+      "build": Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "unknown",
+      "system_version": ProcessInfo.processInfo.operatingSystemVersionString,
+      "pid": ProcessInfo.processInfo.processIdentifier
+    ])
+  }
+
+  func record(_ event: String, durationSince start: TimeInterval? = nil,
+              deepOnly: Bool = false, fields: [String: Any] = [:]) {
+    guard let directory, !deepOnly || deep else { return }
+    var entry = fields
+    sequence += 1
+    entry["seq"] = sequence
+    entry["time"] = formatter.string(from: Date())
+    entry["event"] = event
+    entry["level"] = deepOnly ? "deep" : "normal"
+    if deep, let start {
+      entry["duration_ms"] = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+    }
+    guard var data = try? JSONSerialization.data(withJSONObject: entry) else { return }
+    data.append(0x0A)
+    let url = directory.appendingPathComponent("native.jsonl")
+    if !FileManager.default.fileExists(atPath: url.path) {
+      FileManager.default.createFile(atPath: url.path, contents: nil)
+    }
+    guard let handle = try? FileHandle(forWritingTo: url) else { return }
+    defer { try? handle.close() }
+    do {
+      try handle.seekToEnd()
+      try handle.write(contentsOf: data)
+      try handle.synchronize()
+    } catch {}
+  }
+
+  func markNormalExit() {
+    guard let directory else { return }
+    try? formatter.string(from: Date()).write(
+      to: directory.appendingPathComponent("normal-exit"), atomically: true, encoding: .utf8)
+  }
+}
+
+// Flutter 3.50 sends startEditing to generic accessibility nodes for
+// read-only or disabled text fields. See flutter/flutter#196761.
+private func installFlutterAccessibilityWorkaround() {
+  let selector = NSSelectorFromString("startEditing")
+  guard let nodeClass = NSClassFromString("AXPlatformNodeCocoa"),
+        class_getInstanceMethod(nodeClass, selector) == nil else { return }
+  let notify: @convention(block) (AnyObject) -> Void = { node in
+    NSAccessibility.post(element: node, notification: .valueChanged)
+  }
+  class_addMethod(nodeClass, selector, imp_implementationWithBlock(notify), "v@:")
 }
 
 private func bindSourceFile(_ messenger: FlutterBinaryMessenger) {

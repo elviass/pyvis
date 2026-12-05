@@ -187,6 +187,15 @@ class AppDelegate: FlutterAppDelegate {
     }
   }
 
+  override func applicationWillFinishLaunching(_ notification: Notification) {
+    _ = NativeSessionJournal.shared
+    super.applicationWillFinishLaunching(notification)
+  }
+
+  override func applicationWillTerminate(_ notification: Notification) {
+    NativeSessionJournal.shared.markNormalExit()
+  }
+
   override func applicationDidFinishLaunching(_ notification: Notification) {
     // FlutterAppDelegate does not implement this optional NSApplicationDelegate
     // selector; calling super raises NSInvalidArgumentException on a clean build.

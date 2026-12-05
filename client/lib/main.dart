@@ -40,11 +40,24 @@ import 'quick_documentation.dart';
 import 'editor_document.dart';
 import 'python_source_file.dart';
 import 'editor_settings.dart';
+import 'session_log.dart';
 import 'inspection_style.dart';
 import 'local_completion.dart';
 import 'windows_title_bar.dart';
 
-void main() => runApp(const PyvisApp(startOnWelcome: true));
+void main() {
+  final binding = WidgetsFlutterBinding.ensureInitialized();
+  final log = SessionLog.instance;
+  final startup = Stopwatch()..start();
+  unawaited(log.initialize());
+  unawaited(binding.waitUntilFirstFrameRasterized.then((_) {
+    log.record('flutter_first_frame');
+    log.detail('flutter_first_frame_timing',
+        {'duration_ms': startup.elapsedMilliseconds});
+    unawaited(log.flush());
+  }));
+  runApp(const PyvisApp(startOnWelcome: true));
+}
 
 const bg = PyvisColors.background;
 const panel = PyvisColors.surface;
@@ -156,6 +169,10 @@ class _EditorPageState extends State<EditorPage> {
 
   late CodeLineEditingController editor;
   late final RuntimeAdapter runtime;
+  late final sessionLog = Platform.environment['FLUTTER_TEST'] == 'true'
+      ? SessionLog(persistent: false)
+      : SessionLog.instance;
+  bool deepLogging = false;
   late CodeFindController finder;
   final input = TextEditingController();
   Future<void>? _saveInFlight;
@@ -390,11 +407,17 @@ class _EditorPageState extends State<EditorPage> {
       inlineTimer?.cancel();
       inlineGeneration++;
       if (mounted && _ownsInlineModel) await inlineModel.stop();
+      await sessionLog.close();
       return AppExitResponse.exit;
     });
     runtime = RuntimeAdapter(
         onEvent: receive,
-        onFailure: (text) {
+        onTransport: (event, fields) {
+          if (event == 'worker_exited') sessionLog.record(event, fields);
+          sessionLog.detail(event, fields);
+        },
+        onFailure: (text, category, exitCode) {
+          sessionLog.finishRun(category, {if (exitCode != null) 'exit_code': exitCode});
           if (mounted) {
             setState(() {
               console.append(text);
@@ -426,13 +449,26 @@ class _EditorPageState extends State<EditorPage> {
     } else if (welcome && !Platform.isAndroid) {
       runtimePreparation =
           RuntimeAdapter.prepareBundledRuntime().catchError((Object e) {
+        workspacePreparationFailed = true;
+        sessionLog.record('workspace_preparation_failed');
         if (mounted) reportError('学习环境加载失败：$e');
       });
     } else if (!welcome) {
       loadBundledExample();
     }
     if (!Platform.isAndroid || !welcome) scheduleAnalysis();
-    loadEditorPreferences();
+    final workspaceTimer = Stopwatch()..start();
+    unawaited(Future.wait<void>([
+      loadEditorPreferences(),
+      if (runtimePreparation != null) runtimePreparation!,
+    ]).then((_) async {
+      await WidgetsBinding.instance.waitUntilFirstFrameRasterized;
+      if (!mounted || workspacePreparationFailed) return;
+      sessionLog.record('workspace_ready');
+      sessionLog.detail('workspace_ready_timing',
+          {'duration_ms': workspaceTimer.elapsedMilliseconds});
+      await sessionLog.flush();
+    }));
     if (widget.aiEnabled && _ownsInlineModel && inlineModel.available) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
@@ -602,6 +638,7 @@ class _EditorPageState extends State<EditorPage> {
   }
 
   Future<void>? runtimePreparation;
+  bool workspacePreparationFailed = false;
   Future<void> loadBundledExample() async {
     await runtimePreparation;
     try {
@@ -657,6 +694,19 @@ class _EditorPageState extends State<EditorPage> {
 
   void receive(Map<String, dynamic> value) {
     if (!mounted) return;
+    sessionLog.runtimeEvent(value);
+    if (value['kind'] == 'finished') {
+      final error = value['error'];
+      sessionLog.finishRun(
+          error == null ? 'completed' :
+            error is Map && error['type'] == 'TimeoutError' ? 'timeout' : 'python_exception',
+          {'output_truncated': value['output_truncated'] == true});
+    } else if (value['kind'] == 'input_request') {
+      sessionLog.detail('waiting_for_input', {});
+    } else if (demo && pendingDemoStep && value.containsKey('seq') &&
+        isLearningStop(value)) {
+      sessionLog.detail('waiting_for_step', {});
+    }
     setState(() {
       if (value['kind'] == 'source') {
         sources[value['file'] as String] = value['source'] as String;
@@ -1169,7 +1219,9 @@ class _EditorPageState extends State<EditorPage> {
   }
 
   void applyEditorPreferences(EditorPreferences preferences) {
+    sessionLog.deep = preferences.deepLogging;
     setState(() {
+      deepLogging = preferences.deepLogging;
       editorFontSize = preferences.fontSize;
       softWrap = preferences.softWrap;
       showMiniMap = preferences.miniMap;
@@ -1196,6 +1248,7 @@ class _EditorPageState extends State<EditorPage> {
 
   EditorPreferences get editorPreferences => EditorPreferences(
       fontSize: editorFontSize,
+      deepLogging: deepLogging,
       softWrap: softWrap,
       miniMap: showMiniMap,
       lineNumbers: showLineNumbers,
@@ -1416,6 +1469,7 @@ class _EditorPageState extends State<EditorPage> {
             aiStore: aiConfigStore,
             initialPage: initialPage,
             onApply: savePreferences,
+            onExportLogs: exportLogs,
             preferences: editorPreferences));
     if (!mounted || preferences == null) return;
     await savePreferences(preferences);
@@ -1847,6 +1901,7 @@ class _EditorPageState extends State<EditorPage> {
 
   void reportError(String message) {
     if (!mounted) return;
+    sessionLog.record('editor_error');
     setState(() => status = message);
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text(message)));
@@ -2099,6 +2154,8 @@ class _EditorPageState extends State<EditorPage> {
     }
     final completion = Completer<void>();
     _saveInFlight = completion.future;
+    final elapsed = Stopwatch()..start();
+    var result = 'cancelled';
     try {
       var path = saveAs ? null : previousPath;
       path ??= await FilePicker.platform.saveFile(
@@ -2117,6 +2174,7 @@ class _EditorPageState extends State<EditorPage> {
       final format = original?.format ?? defaultSourceFormat;
       final originalProject = project;
       await PythonSourceFile.write(File(targetPath), text, format, semantics);
+      result = 'completed';
       if (!mounted) return true;
       if (targetPath != previousPath) {
         final replacement = documents[targetPath];
@@ -2153,9 +2211,12 @@ class _EditorPageState extends State<EditorPage> {
       }
       return true;
     } catch (e) {
+      result = 'failed';
       reportError('保存失败：$e');
       return false;
     } finally {
+      sessionLog.record('file_save',
+          {'result': result, 'duration_ms': elapsed.elapsedMilliseconds});
       _saveInFlight = null;
       completion.complete();
     }
@@ -2224,6 +2285,8 @@ class _EditorPageState extends State<EditorPage> {
       return;
     }
     setState(() => fileBusy = true);
+    final elapsed = Stopwatch()..start();
+    var result = 'cancelled';
     try {
       final source = await PythonSourceFile.read(file, semantics);
       if (!mounted || token != fileLoadToken) return;
@@ -2235,10 +2298,14 @@ class _EditorPageState extends State<EditorPage> {
       activateDocument(document, updateEntry: updateEntry);
       await refreshFiles();
       if (!mounted || token != fileLoadToken) return;
+      result = 'completed';
       setState(() => status = '已打开 ${p.basename(path)}');
     } catch (error) {
+      result = 'failed';
       if (token == fileLoadToken) reportError('无法打开文件：$error');
     } finally {
+      sessionLog.record('file_open',
+          {'result': result, 'duration_ms': elapsed.elapsedMilliseconds});
       if (mounted && token == fileLoadToken) setState(() => fileBusy = false);
     }
   }
@@ -2373,6 +2440,7 @@ class _EditorPageState extends State<EditorPage> {
 
   Future<void> run(bool visual) async {
     if (running || checkingRun) return;
+    sessionLog.beginRun(visual);
     timer?.cancel();
     setState(() {
       checkingRun = true;
@@ -2380,9 +2448,15 @@ class _EditorPageState extends State<EditorPage> {
       animationsPaused = true;
     });
     try {
-      if (!await saveAllDocuments()) return;
+      if (!await saveAllDocuments()) {
+        sessionLog.finishRun('save_cancelled_or_failed');
+        return;
+      }
       if (!mounted) return;
-      if (entry == null || project == null) return;
+      if (entry == null || project == null) {
+        sessionLog.finishRun('missing_entry');
+        return;
+      }
       analysisTimer?.cancel();
       analysisGeneration++;
       setState(() {
@@ -2391,12 +2465,15 @@ class _EditorPageState extends State<EditorPage> {
       });
       final checkedEntry = entry!, checkedProject = project!;
       final checkedBuffer = editor.text;
+      final preflight = Stopwatch()..start();
+      sessionLog.record('run_check_started');
       try {
         final found = await checkRunProject(checkedEntry, checkedProject);
         if (!mounted) return;
         if (entry != checkedEntry ||
             project != checkedProject ||
             editor.text != checkedBuffer) {
+          sessionLog.finishRun('source_changed');
           setState(() => status = '代码或入口已改变，请重新运行以检查最新内容');
           return;
         }
@@ -2407,6 +2484,8 @@ class _EditorPageState extends State<EditorPage> {
         });
         final errors = found.where((d) => d['severity'] == 'error').toList();
         if (errors.isNotEmpty) {
+          sessionLog.finishRun('preflight_rejected', {'error_count': errors.length,
+            'preflight_ms': preflight.elapsedMilliseconds});
           setState(() {
             openProblems();
             status = '运行前检查未通过 · ${errors.length} 个错误，尚未执行代码';
@@ -2420,7 +2499,11 @@ class _EditorPageState extends State<EditorPage> {
           }
           return;
         }
+        sessionLog.record('run_check_passed',
+            {'duration_ms': preflight.elapsedMilliseconds});
       } catch (e) {
+        sessionLog.finishRun(e is TimeoutException ? 'timeout' : 'preflight_failed',
+            {'stage': 'preflight', 'preflight_ms': preflight.elapsedMilliseconds});
         if (mounted) {
           setState(() {
             analysisFailure = '$e';
@@ -2456,8 +2539,13 @@ class _EditorPageState extends State<EditorPage> {
         status = visual ? '演示运行 · 单步或播放以推进' : '正在记录真实执行过程…';
       });
       try {
-        await runtime.start(entry!, project!, demo: visual);
+        sessionLog.record('run_started', {'demo': visual});
+        await runtime.start(entry!, project!, demo: visual, runId: sessionLog.runId);
+        if (visual && running) sessionLog.detail('waiting_for_step', {});
       } catch (e) {
+        sessionLog.finishRun(e is TimeoutException ? 'timeout' : 'worker_start_failed',
+            {'stage': 'worker_start'});
+        if (!mounted) return;
         setState(() {
           running = false;
           status = '启动失败';
@@ -2468,12 +2556,14 @@ class _EditorPageState extends State<EditorPage> {
         });
       }
     } finally {
+      if (!running) sessionLog.finishRun('cancelled');
       if (mounted) setState(() => checkingRun = false);
     }
   }
 
   void stopRun() {
     runtime.stop();
+    if (running) sessionLog.finishRun('user_stopped');
     timer?.cancel();
     setState(() {
       running = false;
@@ -2504,6 +2594,7 @@ class _EditorPageState extends State<EditorPage> {
     } else if (direction > 0 && canAdvanceDemo) {
       timer?.cancel();
       setState(() => pendingDemoStep = true);
+      sessionLog.detail('step_requested', {});
       runtime.command('step');
     }
   }
@@ -2552,6 +2643,46 @@ class _EditorPageState extends State<EditorPage> {
       }
       move(1);
     });
+  }
+
+  Future<void> exportLogs() async {
+    try {
+      final now = DateTime.now().toIso8601String();
+      final stamp = '${now.substring(0, 10)}-${now.substring(11, 19)}'
+          .replaceAll(':', '').replaceFirst('-', '').replaceFirst('-', '');
+      final mobile = Platform.isAndroid || Platform.isIOS;
+      final path = await FilePicker.platform.saveFile(
+          dialogTitle: '导出日志',
+          fileName: 'pyvis-logs-$stamp.zip',
+          type: FileType.custom,
+          allowedExtensions: const ['zip'],
+          bytes: mobile ? await sessionLog.export() : null);
+      if (path == null) return;
+      if (!mobile) {
+        final bytes = await sessionLog.export();
+        if (Platform.isMacOS) {
+          await const MethodChannel('dev.pyvis/source_file')
+              .invokeMethod<void>('write', {'path': path, 'data': bytes});
+        } else {
+          final target = path.toLowerCase().endsWith('.zip') ? path : '$path.zip';
+          final staging =
+              await Directory(p.dirname(target)).createTemp('.pyvis-log-');
+          try {
+            final file = File(p.join(staging.path, 'export.zip'));
+            await file.writeAsBytes(bytes, flush: true);
+            await file.rename(target);
+          } finally {
+            await staging.delete(recursive: true);
+          }
+        }
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('日志已导出')));
+      }
+    } catch (e) {
+      if (mounted) reportError('导出日志失败：$e');
+    }
   }
 
   Future<void> exportTrace() async {
