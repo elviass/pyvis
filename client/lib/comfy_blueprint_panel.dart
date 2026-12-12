@@ -85,30 +85,31 @@ class _ComfyBlueprintPanelState extends State<ComfyBlueprintPanel> {
         rendererStatus = '绘制中…';
         install(widget.compiledGraph!, widget.source);
       }
-      return;
+    } else {
+      if (oldWidget.filename != widget.filename) {
+        graph = null;
+        parseError = null;
+        canvasError = null;
+        rendererStatus = '加载画布…';
+        line = widget.activeLine;
+        positions = widget.layoutPositions ?? {};
+        scope = 'main';
+        group = selectedSection = selectedNode = detailId = null;
+        cachedScene = null;
+        displayedScene = null;
+      }
+      if (widget.source != oldWidget.source || widget.filename != oldWidget.filename) {
+        schedule();
+      }
+      if (widget.trace != null && !identical(widget.trace!.recording, oldWidget.trace?.recording)) {
+        showNodes = false;
+      }
     }
-    if (oldWidget.filename != widget.filename) {
-      graph = null;
-      parseError = null;
-      canvasError = null;
-      rendererStatus = '加载画布…';
-      line = widget.activeLine;
-      positions = widget.layoutPositions ?? {};
-      scope = 'main';
-      group = selectedSection = selectedNode = detailId = null;
-      cachedScene = null;
-      displayedScene = null;
-    }
-    if (widget.source != oldWidget.source ||
-        widget.filename != oldWidget.filename) {
-      schedule();
-    }
-    if (widget.trace != null &&
-        !identical(widget.trace!.recording, oldWidget.trace?.recording)) {
-      showNodes = false;
-    }
-    if (oldWidget.activeLine != widget.activeLine) {
-      final ownSelection = sentLine == widget.activeLine;
+    final stepped = widget.trace != null && widget.trace!.sequence != oldWidget.trace?.sequence;
+    if (oldWidget.activeLine != widget.activeLine ||
+        stepped ||
+        oldWidget.trace != null && widget.trace == null) {
+      final ownSelection = !stepped && sentLine == widget.activeLine;
       sentLine = null;
       line = widget.activeLine;
       if (!ownSelection) {
@@ -130,11 +131,13 @@ class _ComfyBlueprintPanelState extends State<ComfyBlueprintPanel> {
         .cast<Map>()
         .where((v) => v['line'] == line)
         .toList()
-      ..sort((a, b) => '${b['scope']}'
-          .split('/')
-          .length
-          .compareTo('${a['scope']}'.split('/').length));
-    if (candidates.isNotEmpty) scope = '${candidates.first['scope']}';
+      ..sort((a, b) => '${b['scope']}'.split('/').length.compareTo('${a['scope']}'.split('/').length));
+    if (candidates.isEmpty) return;
+    // A def header belongs to both the defining scope and the call entry.
+    final trace = widget.trace;
+    final defining =
+        trace?.line == line && const ['FunctionDef', 'AsyncFunctionDef', 'ClassDef'].contains(trace?.syntax);
+    scope = '${(defining ? candidates.last : candidates.first)['scope']}';
   }
 
   void schedule() {
@@ -150,13 +153,10 @@ class _ComfyBlueprintPanelState extends State<ComfyBlueprintPanel> {
       return;
     }
     busy = true;
-    timer = Timer(
-        widget.trace == null
-            ? const Duration(milliseconds: 350)
-            : Duration.zero, () async {
+    timer = Timer(widget.trace == null ? const Duration(milliseconds: 350) : Duration.zero, () async {
       try {
-        final result = await parser.parse(source,
-            mode: widget.openNodes == null ? 'interactive' : 'overview');
+        final result =
+            await parser.parse(source, mode: widget.openNodes == null ? 'interactive' : 'overview');
         if (!mounted || token != revision) return;
         setState(() {
           busy = false;
@@ -192,25 +192,20 @@ class _ComfyBlueprintPanelState extends State<ComfyBlueprintPanel> {
     invalidate();
   }
 
-  List<Map> get lines => (graph?['line_views'] as List? ?? [])
-      .cast<Map>()
-      .where((v) => v['scope'] == scope)
-      .toList();
-  Map? get whole => (graph?['whole_views'] as List? ?? [])
-      .cast<Map>()
-      .where((v) => v['scope'] == scope)
-      .firstOrNull;
+  List<Map> get lines =>
+      (graph?['line_views'] as List? ?? []).cast<Map>().where((v) => v['scope'] == scope).toList();
+  Map? get whole =>
+      (graph?['whole_views'] as List? ?? []).cast<Map>().where((v) => v['scope'] == scope).firstOrNull;
 
   Map? get lineView {
     final available = lines;
-    return available.where((view) => view['line'] == line).firstOrNull ??
-        available.firstOrNull;
+    if (line == null) return available.firstOrNull;
+    return available.where((view) => view['line'] == line).firstOrNull;
   }
 
   Future<void> loadLineView(Map view, String source) async {
     try {
-      final response = await parser.lineView(
-          source, view['scope'] as String, view['line'] as int);
+      final response = await parser.lineView(source, view['scope'] as String, view['line'] as int);
       if (response['graph'] is! Map) {
         throw StateError(response['error']?['message'] ?? '无法解析该行节点图');
       }
@@ -229,30 +224,29 @@ class _ComfyBlueprintPanelState extends State<ComfyBlueprintPanel> {
     final view = lineMode ? lineView : whole;
     var nodes = (view?['nodes'] as List? ?? []).cast<Map>();
     currentSections = (view?['sections'] as List? ?? []).cast<Map>();
-    final target = selectedSection ??
-        nodes.where((n) => n['line'] == line).firstOrNull?['section_id'];
-    currentSlice = !lineMode && !full && view?['flow_tree'] is Map
-        ? focusFlow(view!, target as String?, group)
-        : null;
+    final target = selectedSection ?? nodes.where((n) => n['line'] == line).firstOrNull?['section_id'];
+    currentSlice =
+        !lineMode && !full && view?['flow_tree'] is Map ? focusFlow(view!, target as String?, group) : null;
     if (currentSlice != null) {
       nodes = currentSlice!.nodes;
       currentSections = currentSlice!.sections;
     }
-    final foldSet = folded.putIfAbsent(
-        '${widget.filename}|$scope',
-        () => {
-              for (final s in (whole?['sections'] as List? ?? []).cast<Map>())
-                sectionFoldKey(s)
-            });
+    final foldSet = folded.putIfAbsent('${widget.filename}|$scope',
+        () => {for (final s in (whole?['sections'] as List? ?? []).cast<Map>()) sectionFoldKey(s)});
     final occurrences = <String, int>{};
+    final trace = graphSource == widget.source && line == widget.trace?.line ? widget.trace : null;
     final keyed = [
       for (final n in nodes)
         {
           ...n,
+          if (trace?.observedValue(n) case final value?) 'observed': value,
+          if (trace?.routeFor(n) case final route?) ...{
+            'route': route,
+            if (trace?.nextLine != null) 'destination': trace!.nextLine,
+          },
           'layout_key': (() {
             final base = '$scope:${n['line']}:${n['kind']}:${n['code']}';
-            final index =
-                occurrences.update(base, (v) => v + 1, ifAbsent: () => 0);
+            final index = occurrences.update(base, (v) => v + 1, ifAbsent: () => 0);
             return '$base:$index';
           })()
         }
@@ -278,8 +272,7 @@ class _ComfyBlueprintPanelState extends State<ComfyBlueprintPanel> {
     return cachedScene = {
       'revision': renderRevision,
       if (widget.compiledGraph != null) 'manualCamera': true,
-      'key':
-          '${widget.filename}|$scope|${lineMode ? 'line:$line' : context}|${detailId ?? ''}|$density',
+      'key': '${widget.filename}|$scope|${lineMode ? 'line:$line' : context}|${detailId ?? ''}|$density',
       'compactNodes': !showIntermediate,
       'nodes': keyed,
       'collections': collections,
@@ -316,8 +309,7 @@ class _ComfyBlueprintPanelState extends State<ComfyBlueprintPanel> {
       final prefix = '$scope|${lineMode ? 'line' : 'whole'}|';
       for (final entry in (event['positions'] as Map? ?? {}).entries) {
         final p = entry.value as List;
-        positions['$prefix${entry.key}'] =
-            Offset((p[0] as num).toDouble(), (p[1] as num).toDouble());
+        positions['$prefix${entry.key}'] = Offset((p[0] as num).toDouble(), (p[1] as num).toDouble());
       }
       return;
     }
@@ -336,8 +328,20 @@ class _ComfyBlueprintPanelState extends State<ComfyBlueprintPanel> {
       return;
     }
     if (action == 'select') {
-      selectedNode = event['id'] as String?;
-      line = (event['line'] as num?)?.toInt();
+      // Selecting a prior input should open its inspector, not replace the
+      // current line. The inspector has an explicit jump-to-source action.
+      if (lineMode &&
+          (displayedScene?['nodes'] as List? ?? [])
+              .any((n) => n['id'] == event['id'] && n['context'] == true)) {
+        if (widget.trace != null) notifyLine(line);
+        return;
+      }
+      setState(() {
+        selectedNode = event['id'] as String?;
+        final target = (event['line'] as num?)?.toInt() ?? line;
+        if (widget.trace != null && line != target) invalidate();
+        line = target;
+      });
       notifyLine(line);
       return;
     }
@@ -372,8 +376,7 @@ class _ComfyBlueprintPanelState extends State<ComfyBlueprintPanel> {
         notifyLine(line);
       }
       if (action == 'fold') {
-        final section =
-            currentSections.where((s) => s['id'] == event['id']).firstOrNull;
+        final section = currentSections.where((s) => s['id'] == event['id']).firstOrNull;
         if (section != null) {
           final set = folded['${widget.filename}|$scope']!;
           final key = sectionFoldKey(section);
@@ -400,10 +403,8 @@ class _ComfyBlueprintPanelState extends State<ComfyBlueprintPanel> {
             .cast<Map>()
             .where((e) => e['kind'] == 'call' && e['from'] == event['id'])
             .firstOrNull;
-        final destination = (graph?['nodes'] as List? ?? [])
-            .cast<Map>()
-            .where((n) => n['id'] == edge?['to'])
-            .firstOrNull;
+        final destination =
+            (graph?['nodes'] as List? ?? []).cast<Map>().where((n) => n['id'] == edge?['to']).firstOrNull;
         if (destination != null) {
           scope = '${destination['scope']}';
           line = destination['line'] as int;
@@ -425,24 +426,28 @@ class _ComfyBlueprintPanelState extends State<ComfyBlueprintPanel> {
 
   @override
   Widget build(BuildContext context) {
+    final trace = graphSource == widget.source ? widget.trace : null;
     final selectedLine = showNodes && lineMode ? lineView : null;
-    final waitingForLine =
-        selectedLine != null && !selectedLine.containsKey('nodes');
-    if (waitingForLine &&
-        !selectedLine.containsKey('loadError') &&
-        pendingLines.add(selectedLine)) {
+    final missingLine = showNodes && lineMode && graph != null && selectedLine == null;
+    final waitingForLine = selectedLine != null && !selectedLine.containsKey('nodes');
+    if (waitingForLine && !selectedLine.containsKey('loadError') && pendingLines.add(selectedLine)) {
       final source = graphSource;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) loadLineView(selectedLine, source);
+        if (mounted && identical(selectedLine, lineView) && graphSource == source) {
+          loadLineView(selectedLine, source);
+        } else {
+          pendingLines.remove(selectedLine);
+        }
       });
     }
+    // Keep the WebView and its camera alive while a lazy line is decoded.
+    final hideCanvas = waitingForLine || missingLine;
     final data = graph == null || !showNodes
         ? null
-        : waitingForLine
+        : hideCanvas
             ? displayedScene
             : displayedScene = scene();
-    final lineError =
-        waitingForLine ? selectedLine['loadError'] as String? : null;
+    final lineError = waitingForLine ? selectedLine['loadError'] as String? : null;
     final reading = (graph?['reading'] as List? ?? []).cast<Map>();
     final scopes = (graph?['scopes'] as List? ?? []).cast<Map>();
     final filename = widget.filename.split(RegExp(r'[/\\]')).last;
@@ -452,9 +457,7 @@ class _ComfyBlueprintPanelState extends State<ComfyBlueprintPanel> {
           width: mac ? double.infinity : null,
           decoration: BoxDecoration(
               color: mac ? PyvisColors.background : PyvisColors.surface,
-              border: mac
-                  ? const Border(bottom: BorderSide(color: PyvisColors.border))
-                  : null),
+              border: mac ? const Border(bottom: BorderSide(color: PyvisColors.border)) : null),
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
           child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
@@ -462,18 +465,13 @@ class _ComfyBlueprintPanelState extends State<ComfyBlueprintPanel> {
                 if (!showNodes)
                   const Padding(
                       padding: EdgeInsets.only(right: 8),
-                      child: Text('代码概览',
-                          style: TextStyle(fontWeight: FontWeight.w600))),
+                      child: Text('代码概览', style: TextStyle(fontWeight: FontWeight.w600))),
                 TextButton.icon(
                     onPressed: widget.closeNodes ??
                         (widget.openNodes != null
                             ? () => widget.openNodes!(null)
                             : () => setState(() => showNodes = !showNodes)),
-                    icon: Icon(
-                        showNodes
-                            ? Icons.arrow_back
-                            : Icons.account_tree_outlined,
-                        size: 16),
+                    icon: Icon(showNodes ? Icons.arrow_back : Icons.account_tree_outlined, size: 16),
                     label: Text(showNodes ? '返回代码概览' : '节点图')),
                 if (showNodes) ...[
                   if (detailId != null)
@@ -504,15 +502,13 @@ class _ComfyBlueprintPanelState extends State<ComfyBlueprintPanel> {
                         underline: const SizedBox(),
                         items: [
                           for (final s in scopes)
-                            DropdownMenuItem(
-                                value: '${s['id']}',
-                                child: Text('${s['name']}'))
+                            DropdownMenuItem(value: '${s['id']}', child: Text('${s['name']}'))
                         ],
                         onChanged: (value) => setState(() {
                               scope = value!;
-                              group = selectedSection =
-                                  selectedNode = detailId = null;
+                              group = selectedSection = selectedNode = detailId = null;
                               line = lines.firstOrNull?['line'] as int?;
+                              notifyLine(line);
                               invalidate();
                             })),
                   const SizedBox(width: 12),
@@ -534,14 +530,11 @@ class _ComfyBlueprintPanelState extends State<ComfyBlueprintPanel> {
                         padding: const EdgeInsets.only(left: 12),
                         child: DropdownButton<int>(
                             key: const ValueKey('graph-line-picker'),
-                            value: lines.any((v) => v['line'] == line)
-                                ? line
-                                : lines.first['line'] as int,
+                            value: selectedLine?['line'] as int?,
+                            hint: Text('第 $line 行'),
                             items: [
                               for (final v in lines)
-                                DropdownMenuItem(
-                                    value: v['line'] as int,
-                                    child: Text('第 ${v['line']} 行'))
+                                DropdownMenuItem(value: v['line'] as int, child: Text('第 ${v['line']} 行'))
                             ],
                             onChanged: (value) => setState(() {
                                   line = value;
@@ -568,13 +561,10 @@ class _ComfyBlueprintPanelState extends State<ComfyBlueprintPanel> {
                                 for (final section in currentSections)
                                   IdeMenuItem(
                                       value: '${section['id']}',
-                                      child: Text(
-                                          'L${section['line']} · ${section['title']}'))
+                                      child: Text('L${section['line']} · ${section['title']}'))
                               ],
                           onSelected: (id) => setState(() {
-                                final section = currentSections
-                                    .where((s) => s['id'] == id)
-                                    .firstOrNull;
+                                final section = currentSections.where((s) => s['id'] == id).firstOrNull;
                                 if (section == null) return;
                                 selectedSection = id;
                                 selectedNode = null;
@@ -600,39 +590,60 @@ class _ComfyBlueprintPanelState extends State<ComfyBlueprintPanel> {
                             }))
                   ],
                 ],
-                if (!showNodes &&
-                    widget.showFilename &&
-                    filename.isNotEmpty) ...[
+                if (!showNodes && widget.showFilename && filename.isNotEmpty) ...[
                   const SizedBox(width: 10),
                   Text(filename, style: const TextStyle(fontSize: 12)),
                 ],
                 if (!showNodes && widget.onReplay != null)
-                  TextButton(
-                      onPressed: widget.onReplay, child: const Text('运行记录')),
+                  TextButton(onPressed: widget.onReplay, child: const Text('运行记录')),
                 const SizedBox(width: 14),
                 if (widget.compiledGraph == null)
                   Text(busy ? '更新中…' : '已同步',
                       key: const ValueKey('graph-status'),
-                      style: const TextStyle(
-                          fontSize: 12, color: PyvisColors.muted)),
+                      style: const TextStyle(fontSize: 12, color: PyvisColors.muted)),
                 if (showNodes) const SizedBox(width: 10),
                 if (showNodes)
                   Text(waitingForLine ? '正在解析本行…' : rendererStatus,
                       key: const ValueKey('renderer-status'),
-                      style: const TextStyle(
-                          fontSize: 12, color: PyvisColors.muted))
+                      style: const TextStyle(fontSize: 12, color: PyvisColors.muted))
               ]))),
-      if (widget.compiledGraph != null &&
-          (rendererStatus == '加载画布…' || rendererStatus == '绘制中…'))
+      if (widget.compiledGraph != null && (rendererStatus == '加载画布…' || rendererStatus == '绘制中…'))
         const LinearProgressIndicator(semanticsLabel: '正在绘制节点图'),
       if (lineError != null)
         ListTile(
           title: Text(lineError),
           trailing: TextButton(
-              onPressed: () =>
-                  setState(() => selectedLine?.remove('loadError')),
-              child: const Text('重试本行')),
+              onPressed: () => setState(() => selectedLine?.remove('loadError')), child: const Text('重试本行')),
         ),
+      if (showNodes && trace != null)
+        Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            child: Row(children: [
+              Expanded(
+                  child: Text(
+                      line != trace.line
+                          ? '${line == null ? "查看节点" : "正在查看第 $line 行"} · 程序停在第 ${trace.line} 行'
+                          : trace.pending
+                              ? '待执行 · 第 ${trace.line} 行'
+                              : '第 ${trace.line} 行  ${trace.summary}',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          color: line == trace.line && !trace.pending
+                              ? const Color(0xff83dfbb)
+                              : const Color(0xffa5c7ff),
+                          fontSize: 13))),
+              if (line != trace.line)
+                TextButton(
+                    onPressed: () => setState(() {
+                          line = trace.line;
+                          group = selectedSection = selectedNode = detailId = null;
+                          locateScope();
+                          notifyLine(line);
+                          invalidate();
+                        }),
+                    child: const Text('回到当前步'))
+            ])),
       if (parseError != null || (showNodes && canvasError != null))
         Container(
             key: const ValueKey('graph-error'),
@@ -654,9 +665,7 @@ class _ComfyBlueprintPanelState extends State<ComfyBlueprintPanel> {
             ])),
       Expanded(
           child: graph == null
-              ? Center(
-                  child:
-                      Text(parseError == null ? '正在解析代码…' : '修正提示中的语法后可查看流程'))
+              ? Center(child: Text(parseError == null ? '正在解析代码…' : '修正提示中的语法后可查看流程'))
               : Stack(fit: StackFit.expand, children: [
                   if (widget.compiledGraph == null)
                     Offstage(
@@ -665,11 +674,12 @@ class _ComfyBlueprintPanelState extends State<ComfyBlueprintPanel> {
                             key: ValueKey(widget.filename),
                             items: reading,
                             line: line,
-                            trace: graphSource == widget.source
-                                ? widget.trace
-                                : null,
+                            trace: graphSource == widget.source ? widget.trace : null,
                             onLine: (value) => setState(() {
                                   line = value;
+                                  group = selectedSection = selectedNode = detailId = null;
+                                  locateScope();
+                                  invalidate();
                                   notifyLine(value);
                                 }),
                             onNodes: widget.openNodes ??
@@ -677,23 +687,26 @@ class _ComfyBlueprintPanelState extends State<ComfyBlueprintPanel> {
                                       line = value;
                                       lineMode = true;
                                       showNodes = true;
-                                      group = selectedSection =
-                                          selectedNode = detailId = null;
+                                      group = selectedSection = selectedNode = detailId = null;
                                       locateScope();
                                       notifyLine(value);
                                       invalidate();
                                     }))),
+                  if (waitingForLine && lineError == null)
+                    const Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                  if (missingLine)
+                    Center(
+                        child: Padding(
+                            padding: const EdgeInsets.all(16),
+                            child: Text(lines.isEmpty ? '当前范围没有可显示的节点。' : '第 $line 行没有独立节点。请在上方选择包含代码的行。',
+                                textAlign: TextAlign.center))),
                   if (data != null)
-                    IgnorePointer(
-                        ignoring: waitingForLine,
-                        child: KeyedSubtree(
-                            key: ValueKey(canvasGeneration),
-                            child: widget.canvasBuilder
-                                    ?.call(context, data, onEvent) ??
-                                ComfyGraphCanvas(
-                                    key: const ValueKey('comfy-canvas'),
-                                    scene: data,
-                                    onEvent: onEvent)))
+                    Offstage(
+                        key: ValueKey(canvasGeneration),
+                        offstage: hideCanvas,
+                        child: widget.canvasBuilder?.call(context, data, onEvent) ??
+                            ComfyGraphCanvas(
+                                key: const ValueKey('comfy-canvas'), scene: data, onEvent: onEvent))
                 ]))
     ]);
   }

@@ -6,16 +6,66 @@ import 'dart:math';
 
 import 'package:archive/archive.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart' show ChangeNotifier;
 import 'package:path/path.dart' as p;
 
 typedef LogEntry = Map<String, Object?>;
 
-class SessionLog {
+class RunReport {
+  final LogEntry entry;
+  const RunReport(this.entry);
+
+  String get mode => entry['demo'] == true
+      ? '演示运行'
+      : entry['demo'] == false
+          ? '直接运行'
+          : '运行';
+  String get time => DateTime.tryParse('${entry['time']}')?.toLocal().toString().substring(11, 19) ?? '—';
+  bool get completed => entry['result'] == 'completed';
+  bool get failed => !const {
+        'completed',
+        'user_stopped',
+        'cancelled',
+        'app_exit',
+        'superseded',
+        'source_changed'
+      }.contains(entry['result']);
+  String get result => switch (entry['result']) {
+        'completed' => '运行完成',
+        'user_stopped' => '手动停止',
+        'cancelled' => '已取消',
+        'app_exit' => '退出应用',
+        'superseded' => '已开始新运行',
+        'source_changed' => '代码有改动，请重新运行',
+        'preflight_rejected' => '运行前检查发现 ${entry['error_count'] ?? ''} 个错误',
+        'preflight_failed' => '运行前检查失败',
+        'save_cancelled_or_failed' => '文件未保存',
+        'missing_entry' => '未找到运行入口',
+        'timeout' => '运行超时',
+        'worker_crashed' => '运行进程意外退出',
+        'worker_start_failed' => '无法启动 Python',
+        'worker_read_error' || 'worker_protocol_error' => '无法读取运行记录',
+        'python_exception' => 'Python 执行出错',
+        _ => '运行未完成',
+      };
+  String get detail => [
+        if (entry['line'] is int) '第 ${entry['line']} 行',
+        if (entry['error_type'] != null) entry['error_type'],
+        if (entry['exit_code'] is int) '退出码 ${entry['exit_code']}',
+        if (entry['output_truncated'] == true) '输出已截断',
+        if (entry['duration_ms'] is int) '${entry['duration_ms']} 毫秒',
+      ].join(' · ');
+  String get summary =>
+      '${DateTime.tryParse('${entry['time']}')?.toLocal().toString().split(' ').first ?? ''} $time  #${entry['run_id']}  $mode  $result  $detail';
+}
+
+class SessionLog extends ChangeNotifier {
   static const nativeChannel = MethodChannel('dev.pyvis/session_log');
   static final instance = SessionLog();
   static const _sessionCount = 5;
   static const _maxAge = Duration(days: 7);
   static const _stages = {
+    'dart_started',
     'native_start',
     'window_created',
     'flutter_first_frame',
@@ -53,12 +103,17 @@ class SessionLog {
   SessionLog({this.persistent = true, this.storageRoot});
 
   Directory? _directory;
-  late String _id =
-      's-${_started.microsecondsSinceEpoch}-${Random.secure().nextInt(1 << 30)}';
+  late String _id = 's-${_started.microsecondsSinceEpoch}-${Random.secure().nextInt(1 << 30)}';
   Future<void>? _initialization;
   Future<void> _writes = Future.value();
   Timer? _flushTimer;
-  int _writtenDeepSequence = 0;
+  int _writtenDeepSequence = 0, _writtenNormalSequence = 0;
+  Timer? _deepTimer;
+  bool _diskError = false, _demo = false;
+  bool get diskAvailable => _directory != null && !_diskError;
+  int get dropped => _droppedNormal + (_deep ? _droppedDetails : 0);
+  List<RunReport> get runs =>
+      _normal.where((e) => e['event'] == 'run_result').map(RunReport.new).toList().reversed.toList();
   int _lastDeepWrite = -2000;
   bool _deep = false;
   int _droppedNormal = 0;
@@ -76,53 +131,42 @@ class SessionLog {
   Future<void> initialize() => _initialization ??= _initialize();
 
   Future<void> _initialize() async {
-    if (!persistent ||
-        (storageRoot == null &&
-            Platform.environment['FLUTTER_TEST'] == 'true')) {
+    if (!persistent || (storageRoot == null && Platform.environment['FLUTTER_TEST'] == 'true')) {
       return;
     }
     try {
-      if (storageRoot != null) {
-        _directory = Directory(p.join(storageRoot!.path, _id));
-      } else if (Platform.isMacOS) {
+      if (storageRoot == null && Platform.isMacOS) {
         final path = await nativeChannel.invokeMethod<String>('sessionPath');
         if (path != null) {
           _directory = Directory(path);
           _id = p.basename(path);
         }
       } else {
-        final String? root;
-        if (Platform.isAndroid || Platform.isIOS) {
-          root = await nativeChannel.invokeMethod<String>('logRoot');
-        } else {
-          final home = Platform.environment['USERPROFILE'] ??
-              Platform.environment['HOME'];
-          root = home == null
-              ? null
-              : p.join(
-                  Platform.environment['APPDATA'] ?? home, 'Pyvis', 'logs');
-        }
+        final root = storageRoot?.path ?? await _logRoot();
         if (root != null) _directory = Directory(p.join(root, _id));
       }
       await _directory?.create(recursive: true);
     } catch (_) {
       _directory = null;
     }
-    record('dart_started', {
-      'platform': Platform.operatingSystem,
-      'system_version': Platform.operatingSystemVersion
-    });
+    record('dart_started',
+        {'platform': Platform.operatingSystem, 'system_version': Platform.operatingSystemVersion});
     try {
       final source = await rootBundle.loadString('pubspec.yaml');
-      final version = RegExp(r'^version:\s*(\S+)', multiLine: true)
-          .firstMatch(source)
-          ?.group(1);
+      final version = RegExp(r'^version:\s*(\S+)', multiLine: true).firstMatch(source)?.group(1);
       if (version != null) record('app_version', {'version': version});
     } catch (_) {}
-    await _guardDisk(() async {
-      await _retained(prune: true);
-    });
+    await _guardDisk(() => _retained(prune: true));
     await flush();
+  }
+
+  Future<String?> _logRoot() async {
+    if (Platform.isAndroid || Platform.isIOS) {
+      return nativeChannel.invokeMethod<String>('logRoot');
+    }
+    final env = Platform.environment;
+    final home = env['USERPROFILE'] ?? env['HOME'];
+    return home == null ? null : p.join(env['APPDATA'] ?? home, 'Pyvis', 'logs');
   }
 
   void record(String event, [LogEntry fields = const {}]) {
@@ -130,15 +174,13 @@ class SessionLog {
       final removed = _normal.firstWhere(
           (entry) =>
               !_stages.contains(entry['event']) &&
-              entry['event'] != 'dart_started' &&
               entry['event'] != 'app_version' &&
               entry['event'] != 'run_result',
           orElse: () => _normal.first);
       _normal.remove(removed);
       _droppedNormal++;
     }
-    _normal.add(_entry(event, fields));
-    _scheduleFlush();
+    _append(_normal, event, fields, true);
   }
 
   void detail(String event, LogEntry fields, {bool attachRun = true}) {
@@ -147,25 +189,64 @@ class SessionLog {
       _details.removeFirst();
       _droppedDetails++;
     }
-    _details.add(_entry(event, fields, attachRun: attachRun));
-    _scheduleFlush();
+    _append(_details, event, fields, attachRun);
   }
 
   void beginRun(bool demo) {
     finishRun('superseded');
+    _demo = demo;
     _run = ++_nextRun;
     _runStarted = _clock.elapsedMilliseconds;
     record('run_requested', {'demo': demo});
+    notifyListeners();
   }
 
   void finishRun(String result, [LogEntry fields = const {}]) {
     if (_run == null) return;
     record('run_result', {
       'result': result,
+      'demo': _demo,
       'duration_ms': _clock.elapsedMilliseconds - _runStarted,
       ...fields,
     });
     _run = null;
+    notifyListeners();
+  }
+
+  // Error messages and custom exception names can contain user data.
+  void finishPython(Map event) {
+    final error = event['error'];
+    final type = error is Map ? error['type'] : null;
+    const known = {
+      'SyntaxError',
+      'IndentationError',
+      'TypeError',
+      'NameError',
+      'ValueError',
+      'KeyError',
+      'IndexError',
+      'ZeroDivisionError',
+      'AttributeError',
+      'ImportError',
+      'ModuleNotFoundError',
+      'FileNotFoundError',
+      'RecursionError',
+      'TimeoutError',
+      'OverflowError',
+      'RuntimeError',
+      'AssertionError'
+    };
+    finishRun(
+        error == null
+            ? 'completed'
+            : type == 'TimeoutError'
+                ? 'timeout'
+                : 'python_exception',
+        {
+          if (known.contains(type)) 'error_type': type,
+          if (error is Map && error['line'] is int && error['line'] > 0) 'line': error['line'],
+          'output_truncated': event['output_truncated'] == true,
+        });
   }
 
   void runtimeEvent(Map<String, dynamic> event) {
@@ -189,20 +270,16 @@ class SessionLog {
     await flush();
   }
 
-  LogEntry _entry(String event, LogEntry fields, {bool attachRun = true}) => {
-        'seq': ++_sequence,
-        'time': DateTime.now().toUtc().toIso8601String(),
-        'event': event,
-        if (attachRun && _run != null) 'run_id': _run,
-        ...fields,
-      };
-
-  void _scheduleFlush() {
-    if (_directory == null) return;
-    _flushTimer ??= Timer(const Duration(milliseconds: 250), () {
-      _flushTimer = null;
-      unawaited(flush(force: false));
+  void _append(ListQueue<LogEntry> entries, String event, LogEntry fields, bool attachRun) {
+    entries.add({
+      'seq': ++_sequence,
+      'time': DateTime.now().toUtc().toIso8601String(),
+      'event': event,
+      if (attachRun && _run != null) 'run_id': _run,
+      ...fields,
     });
+    if (_directory == null || (identical(entries, _details) && _deepTimer != null)) return;
+    _flushTimer ??= Timer(const Duration(milliseconds: 250), () => unawaited(flush(force: false)));
   }
 
   Future<void> _guardDisk(Future<void> Function() operation) async {
@@ -218,18 +295,32 @@ class SessionLog {
     _flushTimer = null;
     final directory = _directory;
     if (directory == null) return _writes;
-    _writes = _writes.then((_) => _guardDisk(() async {
-          await _replace(
-              File(p.join(directory.path, 'normal.jsonl')), _jsonl(_normal));
-          if (_details.isNotEmpty &&
-              _details.last['seq'] != _writtenDeepSequence &&
-              (force || _clock.elapsedMilliseconds - _lastDeepWrite >= 2000)) {
-            final sequence = _details.last['seq'] as int;
-            await _replace(
-                File(p.join(directory.path, 'deep.jsonl')), _jsonl(_details));
-            _writtenDeepSequence = sequence;
-            _lastDeepWrite = _clock.elapsedMilliseconds;
-          }
+    if (force) {
+      _deepTimer?.cancel();
+      _deepTimer = null;
+    }
+    _writes = _writes.then((_) async {
+      final previousError = _diskError;
+      try {
+        final normalSequence = _normal.lastOrNull?['seq'] as int? ?? 0;
+        final normalChanged = normalSequence != _writtenNormalSequence;
+        if (normalChanged) {
+          await _replace(File(p.join(directory.path, 'normal.jsonl')), _jsonl(_normal));
+        }
+        final sequence = _details.lastOrNull?['seq'] as int? ?? 0;
+        final delay = 2000 - (_clock.elapsedMilliseconds - _lastDeepWrite);
+        final deepChanged = sequence != _writtenDeepSequence;
+        final writeDeep = deepChanged && (force || delay <= 0);
+        if (writeDeep) {
+          await _replace(File(p.join(directory.path, 'deep.jsonl')), _jsonl(_details));
+          _lastDeepWrite = _clock.elapsedMilliseconds;
+        } else if (deepChanged && _exitStatus == 'running') {
+          _deepTimer ??= Timer(Duration(milliseconds: delay), () {
+            _deepTimer = null;
+            unawaited(flush(force: false));
+          });
+        }
+        if (normalChanged || writeDeep) {
           await _replace(
               File(p.join(directory.path, 'state.json')),
               jsonEncode({
@@ -237,12 +328,19 @@ class SessionLog {
                 'dropped_normal': _droppedNormal,
                 'dropped_deep': _droppedDetails,
               }));
-        }));
+          _writtenNormalSequence = normalSequence;
+          if (writeDeep) _writtenDeepSequence = sequence;
+          _diskError = false;
+        }
+      } catch (_) {
+        _diskError = true;
+      }
+      if (previousError != _diskError) notifyListeners();
+    });
     return _writes;
   }
 
-  static String _jsonl(Iterable<LogEntry> entries) =>
-      entries.map((entry) => '${jsonEncode(entry)}\n').join();
+  static String _jsonl(Iterable<LogEntry> entries) => entries.map((entry) => '${jsonEncode(entry)}\n').join();
 
   static Future<void> _replace(File file, String contents) async {
     final temp = File('${file.path}.tmp');
@@ -256,9 +354,7 @@ class SessionLog {
     final cutoff = DateTime.now().subtract(_maxAge);
     final sessions = <(Directory, DateTime)>[];
     await for (final entry in directory.parent.list(followLinks: false)) {
-      if (entry is! Directory ||
-          !p.basename(entry.path).startsWith('s-') ||
-          entry.path == directory.path) {
+      if (entry is! Directory || !p.basename(entry.path).startsWith('s-') || entry.path == directory.path) {
         continue;
       }
       try {
@@ -304,18 +400,14 @@ class SessionLog {
     }
   }
 
-  Future<List<({int pid, DateTime launch, DateTime crash})>>
-      _crashReports() async {
+  Future<List<({int pid, DateTime launch, DateTime crash})>> _crashReports() async {
     final reports = <({int pid, DateTime launch, DateTime crash})>[];
     final home = Platform.environment['HOME'];
     if (!Platform.isMacOS || home == null) return reports;
-    final folder =
-        Directory(p.join(home, 'Library', 'Logs', 'DiagnosticReports'));
+    final folder = Directory(p.join(home, 'Library', 'Logs', 'DiagnosticReports'));
     await _guardDisk(() async {
       await for (final item in folder.list(followLinks: false)) {
-        if (item is! File ||
-            !p.basename(item.path).startsWith('Pyvis-') ||
-            !item.path.endsWith('.ips')) {
+        if (item is! File || !p.basename(item.path).startsWith('Pyvis-') || !item.path.endsWith('.ips')) {
           continue;
         }
         try {
@@ -323,13 +415,11 @@ class SessionLog {
           final raw = await item.readAsString();
           final newline = raw.indexOf('\n');
           final report = jsonDecode(raw.substring(newline + 1)) as Map;
-          if ((report['bundleInfo'] as Map?)?['CFBundleIdentifier'] !=
-              'dev.pyvis.pyvisEditor') {
+          if ((report['bundleInfo'] as Map?)?['CFBundleIdentifier'] != 'dev.pyvis.pyvisEditor') {
             continue;
           }
-          DateTime? parse(Object? value) => value is String
-              ? DateTime.tryParse(value.trim().replaceFirst(' ', 'T'))
-              : null;
+          DateTime? parse(Object? value) =>
+              value is String ? DateTime.tryParse(value.trim().replaceFirst(' ', 'T')) : null;
           final launch = parse(report['procLaunch']);
           final crash = parse(report['captureTime']);
           final process = report['pid'];
@@ -348,6 +438,7 @@ class SessionLog {
     final deepEnabled = _deep;
     final archive = Archive();
     final sessions = <LogEntry>[];
+    final summary = StringBuffer('Pyvis 运行摘要（本地时间）\n');
     void add(String name, String content) {
       final bytes = utf8.encode(content);
       archive.addFile(ArchiveFile(name, bytes.length, bytes));
@@ -361,28 +452,20 @@ class SessionLog {
     for (final dir in [_directory, ...history]) {
       final current = dir == _directory;
       final id = current ? _id : p.basename(dir!.path);
-      final native = (await _read(dir, 'native.jsonl', 65536));
-      final nativeEntries = _entries(native).toList();
+      final nativeEntries = _entries(await _read(dir, 'native.jsonl', 65536)).toList();
       final normal = [
         ...nativeEntries.where((e) => e['level'] != 'deep'),
-        if (current)
-          ..._normal
-        else
-          ..._entries(await _read(dir, 'normal.jsonl', 1000000)),
+        if (current) ..._normal else ..._entries(await _read(dir, 'normal.jsonl', 1000000)),
       ];
       final deep = deepEnabled
           ? [
               ...nativeEntries.where((e) => e['level'] == 'deep'),
-              if (current)
-                ..._details
-              else
-                ..._entries(await _read(dir, 'deep.jsonl', 10000000)),
+              if (current) ..._details else ..._entries(await _read(dir, 'deep.jsonl', 10000000)),
             ]
           : <LogEntry>[];
       LogEntry state = {};
       try {
-        state = Map<String, Object?>.from(
-            jsonDecode(await _read(dir, 'state.json', 4096)) as Map);
+        state = Map<String, Object?>.from(jsonDecode(await _read(dir, 'state.json', 4096)) as Map);
       } catch (_) {}
       final nativeExit = await _read(dir, 'normal-exit', 128);
       final normalExit = normal.any((e) => e['event'] == 'normal_exit');
@@ -393,8 +476,7 @@ class SessionLog {
           'event': 'normal_exit'
         });
       }
-      final start =
-          nativeEntries.where((e) => e['event'] == 'native_start').firstOrNull;
+      final start = nativeEntries.where((e) => e['event'] == 'native_start').firstOrNull;
       final startTime = DateTime.tryParse(start?['time'] as String? ?? '');
       final confirmedCrash = !current &&
           startTime != null &&
@@ -412,19 +494,19 @@ class SessionLog {
                 : confirmedCrash
                     ? 'confirmed_crash'
                     : 'abnormal_end',
-        'last_startup_stage': normal
-            .where((e) =>
-                _stages.contains(e['event']) || e['event'] == 'dart_started')
-            .lastOrNull?['event'],
-        'dropped_normal':
-            current ? _droppedNormal : state['dropped_normal'] ?? 0,
-        if (deepEnabled)
-          'dropped_deep':
-              current ? _droppedDetails : state['dropped_deep'] ?? 0,
+        'last_startup_stage': normal.where((e) => _stages.contains(e['event'])).lastOrNull?['event'],
+        'dropped_normal': current ? _droppedNormal : state['dropped_normal'] ?? 0,
+        if (deepEnabled) 'dropped_deep': current ? _droppedDetails : state['dropped_deep'] ?? 0,
       });
+      final runs = normal.where((e) => e['event'] == 'run_result').map(RunReport.new).toList();
+      summary.writeln('\n${current ? '当前会话' : '历史会话'}  $id  ·  ${runs.length} 次运行');
+      for (final run in runs.reversed) {
+        summary.writeln(run.summary);
+      }
       add('sessions/$id/normal.jsonl', _jsonl(normal));
       if (deep.isNotEmpty) add('sessions/$id/deep.jsonl', _jsonl(deep));
     }
+    add('summary.txt', summary.toString());
     add(
         'manifest.json',
         jsonEncode({

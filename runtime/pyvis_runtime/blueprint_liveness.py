@@ -71,13 +71,24 @@ def read_before_write(body, assigned=None):
     return assigned, reads
 
 
+class LastReads(Names):
+    def __init__(self):
+        self.lines = {}
+
+    def visit_Name(self, node):
+        if isinstance(node.ctx, ast.Load):
+            self.lines[node.id] = max(node.lineno, self.lines.get(node.id, 0))
+
+
 def needed_after(builder, stmt):
-    class Later(Names):
-        def visit_Name(self, node):
-            if isinstance(node.ctx, ast.Load) and node.lineno > stmt.end_lineno:
-                self.loaded.add(node.id)
-    later = Later()
-    for child in builder.scope_bodies.get(builder.scope, []): later.visit(child)
+    # A name is read after a statement iff its last load is on a later line.
+    if builder.scope not in builder.last_reads:
+        visitor = LastReads()
+        for child in builder.scope_bodies[builder.scope]:
+            visitor.visit(child)
+        builder.last_reads[builder.scope] = visitor.lines
+    reads = builder.last_reads[builder.scope]
+    needed = {name for name, line in reads.items() if line > stmt.end_lineno}
     for frame in builder.loops:
-        if len(frame) > 2: later.loaded.update(frame[2])
-    return later.loaded
+        if len(frame) > 2: needed.update(frame[2])
+    return needed

@@ -27,8 +27,7 @@ class ExecutionOutput {
     while (end < text.length && bytes < room) {
       final unit = text.codeUnitAt(end);
       final next = end + 1 < text.length ? text.codeUnitAt(end + 1) : 0;
-      final pair =
-          unit >= 0xd800 && unit <= 0xdbff && next >= 0xdc00 && next <= 0xdfff;
+      final pair = unit >= 0xd800 && unit <= 0xdbff && next >= 0xdc00 && next <= 0xdfff;
       final width = pair ? 4 : (unit < 0x80 ? 1 : (unit < 0x800 ? 2 : 3));
       if (bytes + width > room) break;
       bytes += width;

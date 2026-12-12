@@ -4,7 +4,7 @@ from .blueprint_liveness import needed_after, names
 
 
 class ControlFlow:
-    def merge_paths(self, source, paths, title='所选路径中的值', phase='end'):
+    def merge_paths(self, source, paths, title='所选路径中的值', phase='end', *, warn_unbound=False):
         paths = [(label, bindings) for label, bindings in paths if bindings is not None]
         if not paths:
             return {}
@@ -21,8 +21,11 @@ class ControlFlow:
                              region_phase=phase, line=source.end_lineno)
             for i, ((label, _), value) in enumerate(zip(paths, values)):
                 if value is None:
-                    value = self.node(source, 'unbound', f'{name} 可能未赋值',
-                                      symbol=name, region_phase=phase, line=source.end_lineno)
+                    if warn_unbound:
+                        self.warnings.append(f'变量 {name} 在其中一条分支可能未赋值')
+                    else:
+                        value = self.node(source, 'unbound', f'{name} 可能未赋值',
+                                          symbol=name, region_phase=phase, line=source.end_lineno)
                 self.edge(value, slot, 'binding', label, port=i)
             merged[name] = slot
         return merged
@@ -81,7 +84,6 @@ class ControlFlow:
         self.exception_target = dispatch
         first_body_node = len(self.nodes)
         body_tails = self.block(stmt.body, [(begin, '')])
-        body_bindings = dict(self.bindings)
         # A handler may be entered before or after any assignment in the body.
         possible = {}
         for n in self.nodes[first_body_node:]:
@@ -89,8 +91,9 @@ class ControlFlow:
                 possible.setdefault(n['symbol'], []).append(n['id'])
         handler_bindings = dict(original)
         handler_reads = set().union(*(names(h).loaded for h in stmt.handlers), *(names(s).loaded for s in stmt.finalbody))
+        handler_reads |= needed_after(self, stmt)
         for name, versions in possible.items():
-            if name not in handler_reads | needed_after(self, stmt): continue
+            if name not in handler_reads: continue
             initial = original.get(name)
             slot = self.node(stmt, 'variable', f'{name}：异常发生前的值',
                              ['进入 try 时', *[f'可能写入 {i+1}' for i in range(len(versions))]],

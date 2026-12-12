@@ -43,11 +43,15 @@ def engine():
     return jedi
 
 
-def complete(source, filename, line, column, project=None):
+def _project_script(source, filename, project):
     jedi = engine()
-    root = Path(project) if project else Path(filename).parent
-    workspace = jedi.Project(str(root), load_unsafe_extensions=False, smart_sys_path=False, added_sys_path=[str(root)])
-    script = jedi.Script(code=source, path=filename, project=workspace)
+    root = str(Path(project) if project else Path(filename).parent)
+    workspace = jedi.Project(root, load_unsafe_extensions=False, smart_sys_path=False, added_sys_path=[root])
+    return jedi.Script(code=source, path=filename, project=workspace)
+
+
+def complete(source, filename, line, column, project=None):
+    script = _project_script(source, filename, project)
     completions = []
     candidates = script.complete(line, column, fuzzy=True)
     import re
@@ -97,10 +101,7 @@ def complete(source, filename, line, column, project=None):
 
 
 def symbol_info(source, filename, line, column, project=None, action='definition', candidate=None):
-    jedi = engine()
-    root = Path(project) if project else Path(filename).parent
-    workspace = jedi.Project(str(root), load_unsafe_extensions=False, smart_sys_path=False, added_sys_path=[str(root)])
-    script = jedi.Script(code=source, path=filename, project=workspace)
+    script = _project_script(source, filename, project)
     names = [c for c in script.complete(line,column,fuzzy=True) if c.name==candidate] if candidate else []
     if not names: names = script.goto(line, column, follow_imports=True)
     if not names:

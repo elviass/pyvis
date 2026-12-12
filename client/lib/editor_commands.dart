@@ -19,6 +19,7 @@ enum EditorCommand {
   goToLine,
 }
 
+// The context menu follows this order, excluding issue navigation.
 const editorCommandLabels = {
   EditorCommand.duplicate: '复制行或所选内容',
   EditorCommand.definition: '转到声明或用法',
@@ -54,18 +55,12 @@ class PyCharmKeymap extends CodeShortcutsActivatorsBuilder {
     }
     if (type == CodeShortcutType.lineSelect) return const [];
     if (type == CodeShortcutType.redo) {
-      return [
-        SingleActivator(LogicalKeyboardKey.keyZ,
-            meta: mac, control: !mac, shift: true)
-      ];
+      return [SingleActivator(LogicalKeyboardKey.keyZ, meta: mac, control: !mac, shift: true)];
     }
-    if (type == CodeShortcutType.lineMoveUp ||
-        type == CodeShortcutType.lineMoveDown) {
+    if (type == CodeShortcutType.lineMoveUp || type == CodeShortcutType.lineMoveDown) {
       return [
         SingleActivator(
-            type == CodeShortcutType.lineMoveUp
-                ? LogicalKeyboardKey.arrowUp
-                : LogicalKeyboardKey.arrowDown,
+            type == CodeShortcutType.lineMoveUp ? LogicalKeyboardKey.arrowUp : LogicalKeyboardKey.arrowDown,
             alt: true,
             shift: true)
       ];
@@ -73,35 +68,26 @@ class PyCharmKeymap extends CodeShortcutsActivatorsBuilder {
     return DefaultCodeShortcutsActivatorsBuilder(macOS: mac).build(type);
   }
 
-  Map<ShortcutActivator, VoidCallback> bindings(
-      Map<EditorCommand, VoidCallback> actions) {
-    SingleActivator primary(LogicalKeyboardKey key,
-            {bool shift = false, bool alt = false}) =>
-        SingleActivator(key, meta: mac, control: !mac, shift: shift, alt: alt);
+  SingleActivator primary(LogicalKeyboardKey key, {bool shift = false, bool alt = false}) =>
+      SingleActivator(key, meta: mac, control: !mac, shift: shift, alt: alt);
+
+  Map<ShortcutActivator, VoidCallback> bindings(Map<EditorCommand, VoidCallback> actions) {
     final map = <ShortcutActivator, EditorCommand>{
-      const SingleActivator(LogicalKeyboardKey.f6, shift: true):
-          EditorCommand.renameVariable,
+      const SingleActivator(LogicalKeyboardKey.f6, shift: true): EditorCommand.renameVariable,
       primary(LogicalKeyboardKey.keyD): EditorCommand.duplicate,
       primary(LogicalKeyboardKey.keyL, alt: true): EditorCommand.format,
       primary(LogicalKeyboardKey.keyO, alt: true): EditorCommand.imports,
       primary(LogicalKeyboardKey.keyB): EditorCommand.definition,
       mac
-              ? const SingleActivator(LogicalKeyboardKey.f1)
-              : const SingleActivator(LogicalKeyboardKey.keyQ, control: true):
-          EditorCommand.documentation,
+          ? const SingleActivator(LogicalKeyboardKey.f1)
+          : const SingleActivator(LogicalKeyboardKey.keyQ, control: true): EditorCommand.documentation,
       primary(LogicalKeyboardKey.keyP): EditorCommand.parameters,
-      const SingleActivator(LogicalKeyboardKey.enter, alt: true):
-          EditorCommand.intentions,
+      const SingleActivator(LogicalKeyboardKey.enter, alt: true): EditorCommand.intentions,
       const SingleActivator(LogicalKeyboardKey.f2): EditorCommand.nextIssue,
-      const SingleActivator(LogicalKeyboardKey.f2, shift: true):
-          EditorCommand.previousIssue,
-      const SingleActivator(LogicalKeyboardKey.enter, shift: true):
-          EditorCommand.startNewLine,
-      primary(LogicalKeyboardKey.enter, shift: true):
-          EditorCommand.completeStatement,
-      mac
-              ? primary(LogicalKeyboardKey.keyL)
-              : const SingleActivator(LogicalKeyboardKey.keyG, control: true):
+      const SingleActivator(LogicalKeyboardKey.f2, shift: true): EditorCommand.previousIssue,
+      const SingleActivator(LogicalKeyboardKey.enter, shift: true): EditorCommand.startNewLine,
+      primary(LogicalKeyboardKey.enter, shift: true): EditorCommand.completeStatement,
+      mac ? primary(LogicalKeyboardKey.keyL) : const SingleActivator(LogicalKeyboardKey.keyG, control: true):
           EditorCommand.goToLine,
     };
     return {
@@ -138,22 +124,16 @@ void duplicateCode(CodeLineEditingController editor) {
     editor.replaceSelection(
         '$line\n',
         CodeLineSelection(
-            baseIndex: s.extentIndex,
-            baseOffset: 0,
-            extentIndex: s.extentIndex,
-            extentOffset: 0));
-    editor.selection = CodeLineSelection.collapsed(
-        index: s.extentIndex + 1, offset: s.extentOffset);
+            baseIndex: s.extentIndex, baseOffset: 0, extentIndex: s.extentIndex, extentOffset: 0));
+    editor.selection = CodeLineSelection.collapsed(index: s.extentIndex + 1, offset: s.extentOffset);
   }
 }
 
-void startNewCodeLine(CodeLineEditingController editor,
-    {bool complete = false}) {
+void startNewCodeLine(CodeLineEditingController editor, {bool complete = false}) {
   if (editor.isComposing) return;
   final s = editor.selection;
   final text = editor.codeLines[s.extentIndex].text;
-  editor.selection =
-      CodeLineSelection.collapsed(index: s.extentIndex, offset: text.length);
+  editor.selection = CodeLineSelection.collapsed(index: s.extentIndex, offset: text.length);
   if (complete &&
       RegExp(r'^\s*(?:async\s+)?(?:if|elif|else|while|for|def|class|try|except|finally|with|match|case)\b')
           .hasMatch(text) &&
@@ -170,6 +150,7 @@ class PythonChunkAnalyzer implements CodeChunkAnalyzer {
   const PythonChunkAnalyzer();
   @override
   List<CodeChunk> run(CodeLines lines) {
+    int indentation(String text) => RegExp(r'^\s*').firstMatch(text)![0]!.replaceAll('\t', '    ').length;
     final chunks = <int, CodeChunk>{};
     for (final chunk in const DefaultCodeChunkAnalyzer().run(lines)) {
       chunks[chunk.index] = chunk;
@@ -179,21 +160,13 @@ class PythonChunkAnalyzer implements CodeChunkAnalyzer {
       final line = lines[i];
       if (line.chunkParent) {
         chunks[i] = CodeChunk(i, i + 1);
-      } else if (pythonLineCode(line.text).trimRight().endsWith(':') &&
-          pythonCodePosition(prefix)) {
-        final indent = RegExp(r'^\s*')
-            .firstMatch(line.text)![0]!
-            .replaceAll('\t', '    ')
-            .length;
+      } else if (pythonLineCode(line.text).trimRight().endsWith(':') && pythonCodePosition(prefix)) {
+        final indent = indentation(line.text);
         var end = i + 1;
         for (; end < lines.length; end++) {
           final text = lines[end].text;
           if (text.trim().isEmpty || text.trimLeft().startsWith('#')) continue;
-          final next = RegExp(r'^\s*')
-              .firstMatch(text)![0]!
-              .replaceAll('\t', '    ')
-              .length;
-          if (next <= indent) break;
+          if (indentation(text) <= indent) break;
         }
         while (end > i + 1 && lines[end - 1].text.trim().isEmpty) {
           end--;

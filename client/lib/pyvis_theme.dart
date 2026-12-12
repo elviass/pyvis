@@ -2,16 +2,16 @@ import 'package:material_ui/material_ui.dart';
 
 /// Shared visual language for the editor, learning panels and floating surfaces.
 abstract final class PyvisColors {
-  static const background = Color(0xff191a1c);
-  static const canvas = Color(0xff1e1f22);
-  static const surface = Color(0xff27282c);
+  static const background = Color(0xff191b20);
+  static const canvas = Color(0xff1e2026);
+  static const surface = Color(0xff25272e);
   static const raised = Color(0xff2b2d30);
   static const border = Color(0xff393b40);
-  static const text = Color(0xffbfc0c5);
-  static const muted = Color(0xff86888e);
+  static const text = Color(0xffd7dae4);
+  static const muted = Color(0xffa0a5b4);
   static const accent = Color(0xff548af7);
-  static const selection = Color(0xff2e436e);
-  static const hover = Color(0xff34353a);
+  static const selection = Color(0xff3c3855);
+  static const hover = Color(0xff343742);
 }
 
 /// Same type colors as assets/graph/model.js; execution wires stay white.
@@ -33,12 +33,11 @@ Color pyvisTypeColor(String? type) => switch (type) {
 
 ThemeData pyvisTheme() {
   final base = ThemeData.dark(useMaterial3: true);
+  final font = base.platform == TargetPlatform.macOS ? '.AppleSystemUIFont' : 'Segoe UI';
   final shape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(6),
-      side: const BorderSide(color: PyvisColors.border));
+      borderRadius: BorderRadius.circular(6), side: const BorderSide(color: PyvisColors.border));
   final menuShape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(8),
-      side: const BorderSide(color: Color(0xff494b50)));
+      borderRadius: BorderRadius.circular(8), side: const BorderSide(color: Color(0xff494b50)));
   return base.copyWith(
     scaffoldBackgroundColor: PyvisColors.background,
     visualDensity: VisualDensity.compact,
@@ -57,8 +56,7 @@ ThemeData pyvisTheme() {
       error: Color(0xffe49b97),
     ),
     dividerColor: PyvisColors.border,
-    dividerTheme: const DividerThemeData(
-        color: PyvisColors.border, thickness: 1, space: 1),
+    dividerTheme: const DividerThemeData(color: PyvisColors.border, thickness: 1, space: 1),
     disabledColor: const Color(0xff686e79),
     hoverColor: PyvisColors.hover,
     focusColor: PyvisColors.selection,
@@ -68,20 +66,16 @@ ThemeData pyvisTheme() {
           bodyMedium: const TextStyle(fontSize: 13),
           bodySmall: const TextStyle(fontSize: 12),
           titleMedium: const TextStyle(fontSize: 13),
-          titleSmall:
-              const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+          titleSmall: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
           labelLarge: const TextStyle(fontSize: 13),
         )
         .apply(
-          fontFamily: base.platform == TargetPlatform.macOS
-              ? '.AppleSystemUIFont'
-              : 'Segoe UI',
+          fontFamily: font,
           bodyColor: PyvisColors.text,
           displayColor: PyvisColors.text,
         ),
     menuTheme: MenuThemeData(
-        submenuIcon:
-            const WidgetStatePropertyAll(Icon(Icons.chevron_right, size: 15)),
+        submenuIcon: const WidgetStatePropertyAll(Icon(Icons.chevron_right, size: 15)),
         style: MenuStyle(
           backgroundColor: const WidgetStatePropertyAll(PyvisColors.raised),
           surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
@@ -94,23 +88,17 @@ ThemeData pyvisTheme() {
         style: ButtonStyle(
       minimumSize: const WidgetStatePropertyAll(Size(200, 28)),
       visualDensity: VisualDensity.standard,
-      shape: WidgetStatePropertyAll(
-          RoundedRectangleBorder(borderRadius: BorderRadius.circular(4))),
-      foregroundColor: WidgetStateProperty.resolveWith((states) =>
-          states.contains(WidgetState.disabled)
-              ? const Color(0xff686e79)
-              : PyvisColors.text),
+      shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.circular(4))),
+      foregroundColor: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.disabled) ? const Color(0xff686e79) : PyvisColors.text),
       iconColor: const WidgetStatePropertyAll(PyvisColors.muted),
       iconSize: const WidgetStatePropertyAll(16),
       overlayColor: WidgetStateProperty.resolveWith((states) =>
-          states.contains(WidgetState.hovered) ||
-                  states.contains(WidgetState.focused)
+          states.contains(WidgetState.hovered) || states.contains(WidgetState.focused)
               ? PyvisColors.selection
               : Colors.transparent),
-      padding:
-          const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 10)),
-      textStyle: const WidgetStatePropertyAll(
-          TextStyle(fontSize: 13, fontWeight: FontWeight.w400)),
+      padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 10)),
+      textStyle: const WidgetStatePropertyAll(TextStyle(fontSize: 13, fontWeight: FontWeight.w400)),
     )),
     iconTheme: const IconThemeData(size: 18, color: PyvisColors.muted),
     tooltipTheme: TooltipThemeData(
@@ -129,19 +117,15 @@ ThemeData pyvisTheme() {
       shape: menuShape,
       labelTextStyle: WidgetStateProperty.resolveWith((states) => TextStyle(
           fontSize: 13,
-          color: states.contains(WidgetState.disabled)
-              ? const Color(0xff686e79)
-              : PyvisColors.text)),
+          color: states.contains(WidgetState.disabled) ? const Color(0xff686e79) : PyvisColors.text)),
       textStyle: const TextStyle(fontSize: 13, color: PyvisColors.text),
     ),
     dialogTheme: DialogThemeData(
       backgroundColor: PyvisColors.raised,
       surfaceTintColor: Colors.transparent,
       shape: shape,
-      titleTextStyle: const TextStyle(
-          fontSize: 16, fontWeight: FontWeight.w600, color: PyvisColors.text),
-      contentTextStyle:
-          const TextStyle(fontSize: 13, height: 1.5, color: PyvisColors.text),
+      titleTextStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: PyvisColors.text),
+      contentTextStyle: const TextStyle(fontSize: 13, height: 1.5, color: PyvisColors.text),
     ),
     inputDecorationTheme: InputDecorationTheme(
       isDense: true,
@@ -150,10 +134,8 @@ ThemeData pyvisTheme() {
       contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
       hintStyle: const TextStyle(fontSize: 13, color: PyvisColors.muted),
       border: OutlineInputBorder(borderRadius: BorderRadius.circular(4)),
-      enabledBorder: const OutlineInputBorder(
-          borderSide: BorderSide(color: PyvisColors.border)),
-      focusedBorder: const OutlineInputBorder(
-          borderSide: BorderSide(color: PyvisColors.accent, width: 1.5)),
+      enabledBorder: const OutlineInputBorder(borderSide: BorderSide(color: PyvisColors.border)),
+      focusedBorder: const OutlineInputBorder(borderSide: BorderSide(color: PyvisColors.accent, width: 1.5)),
     ),
     chipTheme: ChipThemeData(
       backgroundColor: PyvisColors.surface,
@@ -165,8 +147,7 @@ ThemeData pyvisTheme() {
     ),
     segmentedButtonTheme: SegmentedButtonThemeData(
         style: ButtonStyle(
-      shape: WidgetStatePropertyAll(
-          RoundedRectangleBorder(borderRadius: BorderRadius.circular(5))),
+      shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.circular(5))),
       side: const WidgetStatePropertyAll(BorderSide(color: PyvisColors.border)),
       textStyle: const WidgetStatePropertyAll(TextStyle(fontSize: 12)),
     )),
@@ -177,7 +158,7 @@ ThemeData pyvisTheme() {
     ),
     textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
-      textStyle: const TextStyle(fontSize: 13),
+      textStyle: TextStyle(fontFamily: font, fontSize: 13),
       minimumSize: const Size(0, 28),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
@@ -189,12 +170,12 @@ ThemeData pyvisTheme() {
       side: const BorderSide(color: PyvisColors.border),
       minimumSize: const Size(72, 28),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-      textStyle: const TextStyle(fontSize: 13),
+      textStyle: TextStyle(fontFamily: font, fontSize: 13),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
     )),
     filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
-      textStyle: const TextStyle(fontSize: 13),
+      textStyle: TextStyle(fontFamily: font, fontSize: 13),
       minimumSize: const Size(72, 28),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
@@ -202,10 +183,8 @@ ThemeData pyvisTheme() {
     scrollbarTheme: ScrollbarThemeData(
       thickness: const WidgetStatePropertyAll(7),
       radius: const Radius.circular(4),
-      thumbColor: WidgetStateProperty.resolveWith((states) =>
-          states.contains(WidgetState.hovered)
-              ? PyvisColors.muted
-              : const Color(0xff555b66)),
+      thumbColor: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.hovered) ? PyvisColors.muted : const Color(0xff555b66)),
     ),
   );
 }

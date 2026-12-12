@@ -38,22 +38,16 @@ class LocalCompletionModel extends InlineCompletionModel {
 
   LocalCompletionModel({String? executable, String? model})
       : executable = executable ??
-            p.join(
-                p.dirname(Platform.resolvedExecutable),
-                '..',
-                'Helpers',
-                'local-completion',
+            p.join(p.dirname(Platform.resolvedExecutable), '..', 'Helpers', 'local-completion',
                 Platform.isWindows ? 'llama-server.exe' : 'llama-server'),
         model = model ??
-            p.join(p.dirname(Platform.resolvedExecutable), '..', 'Resources',
-                'Models', modelFilename);
+            p.join(p.dirname(Platform.resolvedExecutable), '..', 'Resources', 'Models', modelFilename);
 
   String get _readyStatus =>
       '本地续写就绪 · ${p.basename(model) == modelFilename ? 'Qwen2.5-Coder 0.5B' : p.basenameWithoutExtension(model)}';
 
   @override
-  bool get available =>
-      File(executable).existsSync() && File(model).existsSync();
+  bool get available => File(executable).existsSync() && File(model).existsSync();
   @override
   String get status => available ? _status : '本地续写模型未安装';
   void _setStatus(String value) {
@@ -124,10 +118,8 @@ class LocalCompletionModel extends InlineCompletionModel {
       while (active() && DateTime.now().isBefore(deadline)) {
         if (_process == null) throw StateError('本地续写启动失败');
         try {
-          final request =
-              await _http.getUrl(Uri.http('127.0.0.1:$_port', '/health'));
-          final response =
-              await request.close().timeout(const Duration(seconds: 1));
+          final request = await _http.getUrl(Uri.http('127.0.0.1:$_port', '/health'));
+          final response = await request.close().timeout(const Duration(seconds: 1));
           await response.drain<void>();
           if (active() && response.statusCode == 200) {
             _setStatus(_readyStatus);
@@ -181,8 +173,7 @@ class LocalCompletionModel extends InlineCompletionModel {
       // response already in progress and releases the model's only slot.
       connection = HttpClient()..connectionTimeout = const Duration(seconds: 2);
       _inference = connection;
-      final request =
-          await connection.postUrl(Uri.http('127.0.0.1:$_port', '/infill'));
+      final request = await connection.postUrl(Uri.http('127.0.0.1:$_port', '/infill'));
       if (!active()) return;
       request.headers.contentType = ContentType.json;
       request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $_key');
@@ -203,8 +194,7 @@ class LocalCompletionModel extends InlineCompletionModel {
           '\n\n',
         ],
       }));
-      final response =
-          await request.close().timeout(const Duration(seconds: 10));
+      final response = await request.close().timeout(const Duration(seconds: 10));
       if (response.statusCode != 200) throw StateError('本地续写请求失败');
       var text = '';
       String? lastPreview;
@@ -223,8 +213,7 @@ class LocalCompletionModel extends InlineCompletionModel {
         if (chunk is String && chunk.isNotEmpty) {
           text += chunk;
           if (chunk.contains('\n')) {
-            final preview = cleanInlinePrediction(
-                text.substring(0, text.lastIndexOf('\n')));
+            final preview = cleanInlinePrediction(text.substring(0, text.lastIndexOf('\n')));
             if (preview != null && preview != lastPreview) {
               lastPreview = preview;
               yield preview;
@@ -264,8 +253,7 @@ class LocalCompletionModel extends InlineCompletionModel {
       try {
         await process.exitCode.timeout(const Duration(seconds: 2));
       } on TimeoutException {
-        process.kill(
-            Platform.isWindows ? ProcessSignal.sigterm : ProcessSignal.sigkill);
+        process.kill(Platform.isWindows ? ProcessSignal.sigterm : ProcessSignal.sigkill);
       }
     }
     try {
@@ -294,22 +282,18 @@ String _nearbyPrefix(String prefix) {
     return prefix.substring(newline + 1);
   }
   final leading = prefix.codeUnitAt(start);
-  return prefix
-      .substring(leading >= 0xdc00 && leading <= 0xdfff ? start + 1 : start);
+  return prefix.substring(leading >= 0xdc00 && leading <= 0xdfff ? start + 1 : start);
 }
 
 String _nearbySuffix(String suffix) {
   const budget = 400;
   if (suffix.length <= budget) return suffix;
   final last = suffix.codeUnitAt(budget - 1);
-  return suffix.substring(
-      0, last >= 0xd800 && last <= 0xdbff ? budget - 1 : budget);
+  return suffix.substring(0, last >= 0xd800 && last <= 0xdbff ? budget - 1 : budget);
 }
 
 String? cleanInlinePrediction(String value) {
-  if (value.contains('```') ||
-      value.contains('<|') ||
-      value.contains('\u0000')) {
+  if (value.contains('```') || value.contains('<|') || value.contains('\u0000')) {
     return null;
   }
   value = value.replaceAll('\r\n', '\n');

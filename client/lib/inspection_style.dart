@@ -10,17 +10,13 @@ class InspectionStyle {
   final Color? stripe;
   final bool wave, faded;
   final int priority;
-  const InspectionStyle(this.color, this.stripe, this.priority,
-      {this.wave = true, this.faded = false});
+  const InspectionStyle(this.color, this.stripe, this.priority, {this.wave = true, this.faded = false});
   static const error = InspectionStyle(Color(0xfffa6675), Color(0xffd64d5b), 4);
-  static const warning =
-      InspectionStyle(Color(0xfff2c55c), Color(0xffc29e4a), 3);
+  static const warning = InspectionStyle(Color(0xfff2c55c), Color(0xffc29e4a), 3);
   static const weak = InspectionStyle(Color(0xffaeae80), Color(0xff756d56), 2);
   static const typo = InspectionStyle(Color(0xff7ec482), null, 1);
-  static const unused =
-      InspectionStyle(Color(0xff6f737a), null, 2, wave: false, faded: true);
-  static InspectionStyle forIssue(Map issue) =>
-      switch (issue['presentation'] ?? issue['severity']) {
+  static const unused = InspectionStyle(Color(0xff6f737a), null, 2, wave: false, faded: true);
+  static InspectionStyle forIssue(Map issue) => switch (issue['presentation'] ?? issue['severity']) {
         'error' => error,
         'typo' => typo,
         'unused' => unused,

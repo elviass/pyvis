@@ -8,19 +8,15 @@ class PythonAnalysisService {
     module: 'pyvis_runtime.code_intelligence',
     label: '代码检查',
     environment: {
-      if (Platform.isMacOS &&
-          Platform.resolvedExecutable.contains('.app/Contents/MacOS/'))
-        'PYVIS_EDITOR_TOOLS':
-            '${File(Platform.resolvedExecutable).parent.parent.path}/Helpers',
+      if (Platform.isMacOS && Platform.resolvedExecutable.contains('.app/Contents/MacOS/'))
+        'PYVIS_EDITOR_TOOLS': '${File(Platform.resolvedExecutable).parent.parent.path}/Helpers',
     },
   );
 
   Future<void> warmUp() => _worker.warmUp();
 
   Future<Map<String, dynamic>> analyze(String source, String filename,
-          [String? project,
-          Map<String, String>? buffers,
-          List<String>? dictionary]) =>
+          [String? project, Map<String, String>? buffers, List<String>? dictionary]) =>
       request({
         'source': source,
         'filename': filename,
@@ -39,12 +35,12 @@ class PythonAnalysisService {
         'selection': selection
       });
 
-  Future<Map<String, dynamic>> symbol(String action, String source,
-          String filename, int line, int column, String? project,
+  Future<Map<String, dynamic>> symbol(
+          String action, String source, String filename, int line, int column, String? project,
           {String? candidate}) =>
       request({
         'action': action,
-        'candidate': candidate,
+        if (action != 'complete' || candidate != null) 'candidate': candidate,
         'source': source,
         'filename': filename,
         'line': line,
@@ -52,23 +48,15 @@ class PythonAnalysisService {
         'project': project
       });
 
-  Future<Map<String, dynamic>> complete(String source, String filename,
-          int line, int column, String? project) =>
-      request({
-        'action': 'complete',
-        'source': source,
-        'filename': filename,
-        'line': line,
-        'column': column,
-        'project': project
-      });
+  Future<Map<String, dynamic>> complete(
+          String source, String filename, int line, int column, String? project) =>
+      symbol('complete', source, filename, line, column, project);
 
-  Future<Map<String, dynamic>> checkProject(Map<String, String> sources,
-          Map<String, String> sourceErrors, String project) =>
+  Future<Map<String, dynamic>> checkProject(
+          Map<String, String> sources, Map<String, String> sourceErrors, String project) =>
       check(sources, null, project, sourceErrors: sourceErrors);
 
-  Future<Map<String, dynamic>> check(
-          Map<String, String> sources, String? entry, String project,
+  Future<Map<String, dynamic>> check(Map<String, String> sources, String? entry, String project,
           {Map<String, String> sourceErrors = const {}}) =>
       request({
         'action': entry == null ? 'check_project' : 'check',

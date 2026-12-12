@@ -5,6 +5,27 @@ import Security
 import ObjectiveC
 
 class MainFlutterWindow: NSWindow {
+  override func layoutIfNeeded() {
+    super.layoutIfNeeded()
+    alignWindowButtons()
+  }
+
+  // Match the fixed center of Flutter's 42-point toolbar. Convert from
+  // content coordinates each time so repeated layouts never accumulate offsets.
+  private func alignWindowButtons() {
+    guard !styleMask.contains(.fullScreen), let content = contentView else { return }
+    let y = content.isFlipped ? content.bounds.minY + 21 : content.bounds.maxY - 21
+    for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+      guard let button = standardWindowButton(kind), let parent = button.superview,
+            button.window === self else { continue }
+      let center = parent.convert(NSPoint(x: 0, y: y), from: content).y
+      let delta = center - button.frame.midY
+      if abs(delta) > 0.01 {
+        button.setFrameOrigin(NSPoint(x: button.frame.minX, y: button.frame.minY + delta))
+      }
+    }
+  }
+
   override func awakeFromNib() {
     let journal = NativeSessionJournal.shared
     let windowStart = ProcessInfo.processInfo.systemUptime
@@ -20,7 +41,7 @@ class MainFlutterWindow: NSWindow {
     self.setContentSize(NSSize(width: 1400, height: 784))
     self.minSize = NSSize(width: 1000, height: 700)
 
-    (NSApp.delegate as? AppDelegate)?.bindEditorCommands(flutterViewController.engine.binaryMessenger)
+    (NSApp.delegate as? AppDelegate)?.bindEditorCommands(flutterViewController.engine.binaryMessenger, window: self)
     bindAiCredentials(flutterViewController.engine.binaryMessenger)
     bindSourceFile(flutterViewController.engine.binaryMessenger)
     journal.record("window_created")
@@ -38,6 +59,15 @@ class MainFlutterWindow: NSWindow {
     graphRegistrar.register(GraphCanvasFactory(messenger: graphRegistrar.messenger), withId: "dev.pyvis.comfy")
 
     super.awakeFromNib()
+    for event in [NSWindow.didResizeNotification, NSWindow.didExitFullScreenNotification] {
+      NotificationCenter.default.addObserver(self, selector: #selector(restoreWindowButtons(_:)),
+                                             name: event, object: self)
+    }
+    layoutIfNeeded()
+  }
+
+  @objc private func restoreWindowButtons(_ notification: Notification) {
+    alignWindowButtons()
   }
 }
 

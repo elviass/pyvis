@@ -12,8 +12,10 @@ from .engine import Recorder
 class HeapDelta:
     """Reuse unchanged entries from the preceding snapshot on the worker wire."""
 
-    def __init__(self):
+    def __init__(self, *, immutable=False):
         self.previous = {}
+        self.immutable = immutable
+        self.encode = json.JSONEncoder(separators=(',', ':'), allow_nan=False).encode
 
     def snapshot(self, snapshot):
         heap = snapshot['heap']
@@ -22,9 +24,14 @@ class HeapDelta:
         compact = {}
         for key, value in heap.items():
             # Serialized equality preserves dictionary order and the sign of zero.
-            fingerprint = json.dumps(value, separators=(',', ':'), allow_nan=False)
-            current[key] = fingerprint
-            compact[key] = None if previous.get(key) == fingerprint else value
+            prior = previous.get(key)
+            if prior and prior[0] is value and self.immutable:
+                current[key] = prior
+                compact[key] = None
+                continue
+            fingerprint = self.encode(value)
+            current[key] = (value if self.immutable else None, fingerprint)
+            compact[key] = None if prior and prior[1] == fingerprint else value
         self.previous = current
         return {**snapshot, 'heap': compact}
 
@@ -50,13 +57,14 @@ def main():
     state = {'paused': args.mode == 'demo', 'steps': 0, 'stopped': False}
     inputs = queue.Queue()
     compact = os.environ.pop('PYVIS_COMPACT_HEAP', '') == '1'
-    delta = HeapDelta() if args.worker and compact else None
+    delta = HeapDelta(immutable=True) if args.worker and compact else None
+    encode = json.JSONEncoder(ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode
 
     def send(message):
         with send_lock:
             if delta is not None and 'seq' in message:
                 message = delta.event(message)
-            data = json.dumps(message, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+            data = encode(message)
             wire.write(data.encode('utf-8', 'backslashreplace').decode('utf-8') + '\n')
             wire.flush()
 
@@ -111,6 +119,7 @@ def main():
                                                               'source': source})) if args.worker else None,
                         gate=gate if args.worker else None,
                         input_provider=read_input if args.worker else lambda _: '')
+    recorder.snapshot.reuse_sequences = delta is not None and not recorder.retain_events
     archive = recorder.run(args.entry, args.project)
     if args.output:
         Path(args.output).write_text(json.dumps(archive, allow_nan=False), encoding='utf-8')

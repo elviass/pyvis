@@ -2,12 +2,15 @@
 from __future__ import annotations
 import ast
 import json
+import re
 import sys
+from functools import cached_property
 from .blueprint_sections import whole_views
+from .blueprint_regions import key
 from .blueprint_reading import reading_flow
 from .blueprint_teaching import lesson
 from .blueprint_control import ControlFlow
-from .blueprint_liveness import read_before_write, needed_after, names
+from .blueprint_liveness import Names, read_before_write, needed_after, names
 from .blueprint_types import annotate_value_types
 
 OPS = {'Add': '+', 'Sub': '−', 'Mult': '×', 'Div': '÷', 'FloorDiv': '//',
@@ -18,19 +21,16 @@ OPS = {'Add': '+', 'Sub': '−', 'Mult': '×', 'Div': '÷', 'FloorDiv': '//',
        'MatMult': '@', 'Invert': '~', 'LShift': '<<', 'RShift': '>>'}
 
 
-class StoredNames(ast.NodeVisitor):
-    def __init__(self): self.names = set()
+class StoredNames(Names):
     def visit_Name(self, node):
-        if isinstance(node.ctx, ast.Store): self.names.add(node.id)
-    def visit_FunctionDef(self, node): pass
-    def visit_AsyncFunctionDef(self, node): pass
-    def visit_ClassDef(self, node): pass
-    def visit_Lambda(self, node): pass
+        if isinstance(node.ctx, ast.Store):
+            self.stored.add(node.id)
 
 
 class GraphBuilder(ControlFlow):
     def __init__(self, source):
         self.source = source
+        self._source_offsets = None
         self.nodes = []
         self.edges = []
         self.scopes = [{'id': 'main', 'name': '主程序'}]
@@ -44,12 +44,23 @@ class GraphBuilder(ControlFlow):
         self.call_results = {}
         self.collections = {}
         self.scope_bodies = {}
+        self.last_reads = {}
         self.statement = None
         self.exception_target = None
         self.cleanups = []
 
     def text(self, node):
-        return (ast.get_source_segment(self.source, node) or '')[:400]
+        end_line = getattr(node, 'end_lineno', None)
+        end_column = getattr(node, 'end_col_offset', None)
+        if end_line is None or end_column is None:
+            return ''
+        if self._source_offsets is None:
+            self._source_bytes = self.source.encode('utf-8')
+            # AST columns count bytes and the parser only splits on CR and LF.
+            self._source_offsets = [0, *(m.end() for m in re.finditer(rb'\r\n|\r|\n', self._source_bytes))]
+        start = self._source_offsets[node.lineno - 1] + node.col_offset
+        end = self._source_offsets[end_line - 1] + end_column
+        return self._source_bytes[start:end].decode('utf-8')[:400]
 
     def node(self, source, kind, title, inputs=(), **extra):
         if len(self.nodes) >= 4000:
@@ -58,8 +69,12 @@ class GraphBuilder(ControlFlow):
              'code': self.text(source), 'line': getattr(source, 'lineno', 1),
              'end_line': getattr(source, 'end_lineno', 1), 'scope': self.scope,
              'inputs': list(inputs),
-             'statement_id': f'{self.scope}:{self.statement.lineno}:{self.statement.col_offset}:{type(self.statement).__name__}' if self.statement else '',
+             'statement_id': key(self.scope, self.statement) if self.statement else '',
              **extra}
+        if (kind in ('read', 'operator') and hasattr(source, 'end_lineno')
+                and not (isinstance(source, ast.Compare) and len(source.ops) > 1 and 'operator' in extra)
+                and not (isinstance(source, ast.BoolOp) and extra.get('intermediate'))):
+            n['span'] = [source.lineno, source.col_offset, source.end_lineno, source.end_col_offset]
         self.nodes.append(n)
         if (self.exception_target and not extra.get('no_exception_edge') and kind in
                 ('read', 'operator', 'call', 'lookup', 'write', 'construct', 'truth',
@@ -71,6 +86,12 @@ class GraphBuilder(ControlFlow):
         if source is not None and target is not None:
             self.edges.append({'from': source, 'to': target, 'kind': kind,
                                'label': label, 'port': port})
+
+    def connected_node(self, source, kind, title, labels, inputs, **extra):
+        node = self.node(source, kind, title, labels, **extra)
+        for port, parent in enumerate(inputs):
+            self.edge(parent, node, port=port)
+        return node
 
     def flow(self, tails, target):
         for source, label in tails:
@@ -103,26 +124,26 @@ class GraphBuilder(ControlFlow):
             return self.node(node, 'literal', text[:80], literal_type=type(node.value).__name__)
         if isinstance(node, ast.JoinedStr):
             parts = [self.expression(part) for part in node.values]
-            joined = self.node(node, 'construct', '拼接文本',
-                               [f'片段 {i+1}' for i in range(len(parts))], value_type='str')
-            for i, part in enumerate(parts): self.edge(part, joined, port=i)
+            joined = self.connected_node(node, 'construct', '拼接文本',
+                                         [f'片段 {i+1}' for i in range(len(parts))], parts, value_type='str')
             return self.result_value(node, joined, '格式化字符串')
         if isinstance(node, ast.FormattedValue):
             value = self.expression(node.value)
             spec = self.expression(node.format_spec) if node.format_spec else None
             conversion = {114: '!r', 115: '!s', 97: '!a'}.get(node.conversion, '')
-            formatted = self.node(node, 'format', f'格式化{conversion}', ['值', '格式'] if spec else ['值'],
-                                  value_type='str')
-            self.edge(value, formatted)
-            self.edge(spec, formatted, port=1)
+            formatted = self.connected_node(node, 'format', f'格式化{conversion}',
+                                            ['值', '格式'] if spec else ['值'], [value, spec], value_type='str')
             return self.result_value(node, formatted, '格式化后的文本')
-        if isinstance(node, ast.BinOp):
-            children = [self.expression(node.left), self.expression(node.right)]
-            result = self.node(node, 'operator', OPS.get(type(node.op).__name__, type(node.op).__name__), ['左侧', '右侧'], operator=type(node.op).__name__)
-        elif isinstance(node, ast.UnaryOp):
-            children = [self.expression(node.operand)]
-            result = self.node(node, 'operator', OPS.get(type(node.op).__name__, type(node.op).__name__), ['操作数'], operator=type(node.op).__name__)
-        elif isinstance(node, ast.BoolOp):
+        if isinstance(node, (ast.BinOp, ast.UnaryOp)):
+            if isinstance(node, ast.BinOp):
+                operands, labels = [node.left, node.right], ['左侧', '右侧']
+            else:
+                operands, labels = [node.operand], ['操作数']
+            children = [self.expression(operand) for operand in operands]
+            op = type(node.op).__name__
+            result = self.connected_node(node, 'operator', OPS.get(op, op), labels, children, operator=op)
+            return self.result_value(node, result, '运算结果')
+        if isinstance(node, ast.BoolOp):
             # Conditional evaluation is explicit: later values are guarded, not
             # drawn as unconditional parallel inputs to a giant boolean block.
             left = self.expression(node.values[0])
@@ -130,9 +151,9 @@ class GraphBuilder(ControlFlow):
                 gate = self.node(node, 'condition', '检查真值（短路）', ['前一个值'])
                 self.edge(left, gate)
                 right = self.expression(right_ast)
-                result = self.node(node, 'operator', OPS[type(node.op).__name__], ['左侧', '右侧'], operator=type(node.op).__name__)
-                self.edge(left, result, port=0)
-                self.edge(right, result, port=1)
+                op = type(node.op).__name__
+                result = self.connected_node(node, 'operator', OPS[op], ['左侧', '右侧'], [left, right], operator=op,
+                                             intermediate=right_ast is not node.values[-1])
                 self.edge(gate, right, 'guard', '为真才求值' if isinstance(node.op, ast.And) else '为假才求值')
                 self.edge(gate, result, 'guard', '否则直接使用前值')
                 left = self.result_value(node, result, '短路结果')
@@ -143,20 +164,18 @@ class GraphBuilder(ControlFlow):
             checks = []
             for op, rhs in zip(node.ops, node.comparators):
                 right = self.expression(rhs)
-                sign = OPS.get(type(op).__name__, type(op).__name__)
-                result = self.node(node, 'operator', sign, ['左侧', '右侧'],
-                                   operator=type(op).__name__,
-                                   preview=f'{self.text(left_ast)} {sign} {self.text(rhs)}')
-                self.edge(left, result, port=0)
-                self.edge(right, result, port=1)
+                name = type(op).__name__
+                sign = OPS.get(name, name)
+                result = self.connected_node(node, 'operator', sign, ['左侧', '右侧'], [left, right],
+                                             operator=name, preview=f'{self.text(left_ast)} {sign} {self.text(rhs)}')
                 if checks:
                     self.edge(checks[-1], right, 'guard', '前次比较成立才继续')
                 checks.append(self.result_value(node, result, '比较结果'))
                 left, left_ast = right, rhs
             if len(checks) == 1:
                 return checks[0]
-            result = self.node(node, 'operator', '所有比较成立', [f'比较 {i+1}' for i in range(len(checks))])
-            for i, child in enumerate(checks): self.edge(child, result, port=i)
+            result = self.connected_node(node, 'operator', '所有比较成立',
+                                         [f'比较 {i+1}' for i in range(len(checks))], checks)
             return self.result_value(node, result, '比较结果')
         elif isinstance(node, ast.Call):
             function = self.expression(node.func)
@@ -173,62 +192,52 @@ class GraphBuilder(ControlFlow):
                 self.edge(value, passed)
                 children.append(passed); labels.append(keyword.arg or '**参数')
             name = self.text(node.func)
-            result = self.node(node, 'call', '调用', labels, function=name)
-            for i, child in enumerate(children): self.edge(child, result, port=i)
+            result = self.connected_node(node, 'call', '调用', labels, children, function=name)
             self.calls.append((result, name, self.scope))
             received = self.node(node, 'receive', '接收返回', ['返回值'], function=name)
             self.edge(result, received)
             value = self.result_value(node, received, '返回的值')
             self.call_results[result] = received
             return value
-        elif isinstance(node, ast.Attribute):
+        elif isinstance(node, (ast.Attribute, ast.Subscript)):
             obj = self.expression(node.value)
-            name = self.node(node, 'literal', node.attr, role='属性名', literal_type='str')
-            operation = self.node(node, 'lookup', '定位属性', ['对象', '属性名'])
-            self.edge(obj, operation, port=0); self.edge(name, operation, port=1)
-            location = self.result_value(node, operation, '属性位置')
-            read = self.node(node, 'read', '取值', ['属性位置'])
-            self.edge(location, read)
-            return self.result_value(node, read, f'{node.attr} 的值')
-        elif isinstance(node, ast.Subscript):
-            obj, index = self.expression(node.value), self.expression(node.slice)
-            operation = self.node(node, 'lookup', '定位元素', ['容器', '索引'])
-            self.edge(obj, operation, port=0); self.edge(index, operation, port=1)
-            location = self.result_value(node, operation, '元素位置')
-            read = self.node(node, 'read', '取值', ['元素位置'])
-            self.edge(location, read)
-            return self.result_value(node, read, '元素的值')
-        elif isinstance(node, (ast.List, ast.Tuple, ast.Set, ast.Dict)):
-            children = []
-            rows = []
-            if isinstance(node, ast.Dict):
-                title = '字典'
-                for i, (key, value) in enumerate(zip(node.keys, node.values)):
-                    key_id = self.expression(key) if key is not None else None
-                    value_id = self.expression(value)
-                    child = value_id if value_id in self.collections else None
-                    label = self.text(key) if key is not None else '**'
-                    rows.append(dict(label=label, collection=child,
-                                     **({'code': self.text(value) or ast.unparse(value)} if child is None else {})))
-                    entry = self.node(value, 'element', f'键值对 {i}', ['键', '值'],
-                                      entry_key=label if key is not None else None,
-                                      index=i, spread=key is None, collection_id=child, value_type='dict_entry')
-                    self.edge(key_id, entry, port=0)
-                    self.edge(value_id, entry, port=1)
-                    children.append(entry)
+            if isinstance(node, ast.Attribute):
+                name = self.node(node, 'literal', node.attr, role='属性名', literal_type='str')
+                operation = self.connected_node(node, 'lookup', '定位属性', ['对象', '属性名'], [obj, name])
+                location_title, value_title = '属性位置', f'{node.attr} 的值'
             else:
-                title = {ast.List: '列表', ast.Tuple: '元组', ast.Set: '集合'}[type(node)]
-                for i, element in enumerate(node.elts):
-                    value = self.expression(element)
-                    child = value if value in self.collections else None
-                    rows.append(dict(label=f'[{i}]', collection=child,
-                                     **({'code': self.text(element) or ast.unparse(element)} if child is None else {})))
-                    slot = self.node(element, 'element', f'元素 {i}', ['值'], index=i, collection_id=child)
-                    self.edge(value, slot); children.append(slot)
+                index = self.expression(node.slice)
+                operation = self.connected_node(node, 'lookup', '定位元素', ['容器', '索引'], [obj, index])
+                location_title, value_title = '元素位置', '元素的值'
+            location = self.result_value(node, operation, location_title)
+            read = self.connected_node(node, 'read', '取值', [location_title], [location])
+            return self.result_value(node, read, value_title)
+        elif isinstance(node, (ast.List, ast.Tuple, ast.Set, ast.Dict)):
+            children, rows = [], []
+            title = {ast.List: '列表', ast.Tuple: '元组', ast.Set: '集合', ast.Dict: '字典'}[type(node)]
+            mapping = isinstance(node, ast.Dict)
+            for i, element in enumerate(node.values if mapping else node.elts):
+                key = node.keys[i] if mapping else None
+                key_id = self.expression(key) if key is not None else None
+                value = self.expression(element)
+                child = value if value in self.collections else None
+                label = (self.text(key) if key is not None else '**') if mapping else f'[{i}]'
+                row = dict(label=label, collection=child)
+                if child is None:
+                    row['code'] = self.text(element) or ast.unparse(element)
+                rows.append(row)
+                if mapping:
+                    slot = self.connected_node(element, 'element', f'键值对 {i}', ['键', '值'],
+                        [key_id, value], entry_key=label if key is not None else None, index=i,
+                        spread=key is None, collection_id=child, value_type='dict_entry')
+                else:
+                    slot = self.connected_node(element, 'element', f'元素 {i}', ['值'], [value],
+                                               index=i, collection_id=child)
+                children.append(slot)
             value_type = type(node).__name__.lower()
-            operation = self.node(node, 'construct', f'建立{title}', [f'元素 {i}' for i in range(len(children))],
-                                  value_type=value_type)
-            for i, child in enumerate(children): self.edge(child, operation, port=i)
+            operation = self.connected_node(node, 'construct', f'建立{title}',
+                                            [f'元素 {i}' for i in range(len(children))], children,
+                                            value_type=value_type)
             result = self.node(node, 'container', title, ['内容'], value_type=value_type)
             self.collections[result] = {'type': title, 'rows': rows}
             self.edge(operation, result)
@@ -236,16 +245,14 @@ class GraphBuilder(ControlFlow):
         elif isinstance(node, ast.IfExp):
             test = self.expression(node.test)
             yes, no = self.expression(node.body), self.expression(node.orelse)
-            gate = self.node(node, 'condition', '按条件取一个值', ['条件', '成立时', '不成立时'])
-            self.edge(test, gate, port=0); self.edge(yes, gate, port=1); self.edge(no, gate, port=2)
+            gate = self.connected_node(node, 'condition', '按条件取一个值',
+                                       ['条件', '成立时', '不成立时'], [test, yes, no])
             self.edge(test, yes, 'guard', '成立'); self.edge(test, no, 'guard', '不成立')
             return self.result_value(node, gate, '选出的值')
         else:
             name = type(node).__name__
             self.warnings.append(f'第 {getattr(node, "lineno", 1)} 行：{name} 尚未细分')
             return self.node(node, 'unsupported', f'尚未细分：{name}')
-        for i, child in enumerate(children): self.edge(child, result, port=i)
-        return self.result_value(node, result, '运算结果')
 
     def store(self, target, value):
         if isinstance(target, (ast.Tuple, ast.List)):
@@ -257,9 +264,8 @@ class GraphBuilder(ControlFlow):
         if isinstance(target, ast.Attribute): children = [self.expression(target.value)]
         elif isinstance(target, ast.Subscript): children = [self.expression(target.value), self.expression(target.slice)]
         label = self.text(target)
-        result = self.node(target, 'write', '=', ['新值', *(['对象'] if children else []), *(['索引'] if len(children) > 1 else [])], symbol=label)
-        self.edge(value, result, port=0)
-        for i, child in enumerate(children): self.edge(child, result, port=i+1)
+        result = self.connected_node(target, 'write', '=', ['新值', '对象', '索引'][:len(children) + 1],
+                                     [value, *children], symbol=label)
         variable = self.node(target, 'symbol', label, ['保存的值'], symbol=label,
             assignment_line=getattr(target, 'lineno', 1), operation=result)
         self.edge(result, variable, 'binding', '保存')
@@ -320,10 +326,10 @@ class GraphBuilder(ControlFlow):
                     self.edge(value, truth)
                     truth_value = self.result_value(stmt.test, truth, '真值结果')
                     decision = self.node(stmt, 'condition', '条件选路', ['条件结果'],
-                                         preview=self.text(stmt.test))
+                                         preview=self.text(stmt.test), decision='if')
                     self.edge(truth_value, decision); self.flow(tails, decision)
-                    yes_path = self.node(stmt, 'branch', '成立', ['通路'])
-                    no_path = self.node(stmt, 'branch', '不成立', ['通路'])
+                    yes_path = self.node(stmt, 'branch', '成立', ['通路'], arm=True)
+                    no_path = self.node(stmt, 'branch', '不成立', ['通路'], arm=False)
                     self.edge(decision, yes_path, 'guard', '成立')
                     self.edge(decision, no_path, 'guard', '不成立')
                     original = dict(self.bindings)
@@ -338,24 +344,11 @@ class GraphBuilder(ControlFlow):
                     else:
                         join = self.node(stmt, 'join', '分支汇合', region_phase='end', line=getattr(stmt, 'end_lineno', stmt.lineno))
                         self.flow([*yes, *no], join)
-                        if not yes:
-                            self.bindings = no_bindings
-                        elif not no:
-                            self.bindings = yes_bindings
-                        else:
-                            self.bindings = {}
-                            for name in sorted(yes_bindings.keys() | no_bindings.keys()):
-                                left, right = yes_bindings.get(name), no_bindings.get(name)
-                                if left == right:
-                                    if left is not None: self.bindings[name] = left
-                                else:
-                                    if name not in needed_after(self, stmt): continue
-                                    merged = self.node(stmt, 'variable', f'{name}：使用所选分支的值', ['成立时', '不成立时'], region_phase='end', symbol=name, line=getattr(stmt, 'end_lineno', stmt.lineno))
-                                    self.edge(left, merged, 'binding', '成立时', port=0)
-                                    self.edge(right, merged, 'binding', '不成立时', port=1)
-                                    if left is None or right is None:
-                                        self.warnings.append(f'变量 {name} 在其中一条分支可能未赋值')
-                                    self.bindings[name] = merged
+                        self.bindings = yes_bindings if yes else no_bindings
+                        if yes and no:
+                            self.bindings = self.merge_paths(
+                                stmt, [('成立时', yes_bindings), ('不成立时', no_bindings)],
+                                '使用所选分支的值', warn_unbound=True)
                         tails = [(join, '')]
                     continue
                 if isinstance(stmt, (ast.While, ast.For, ast.AsyncFor)):
@@ -369,14 +362,21 @@ class GraphBuilder(ControlFlow):
                     slots = {}
                     _, first_reads = read_before_write(stmt.body, set() if isinstance(stmt, ast.While) else names(stmt.target).stored)
                     if isinstance(stmt, ast.While): first_reads.update(names(stmt.test).loaded)
-                    carried = collector.names & (first_reads | needed_after(self, stmt))
+                    carried = collector.stored & (first_reads | needed_after(self, stmt))
+                    # A for iterable is evaluated once, before the first target
+                    # assignment. Only a while test reads loop-carried values.
+                    is_while = isinstance(stmt, ast.While)
+                    if not is_while:
+                        value = self.expression(stmt.iter)
                     for name in sorted(carried):
                         slot = self.node(stmt, 'variable', f'循环中的 {name}', ['初始值', '下一轮的值'], symbol=name)
                         self.edge(original.get(name), slot, 'binding', '初始值', port=0)
                         slots[name] = slot; self.bindings[name] = slot
-                    value = self.expression(stmt.test if isinstance(stmt, ast.While) else stmt.iter)
+                    if is_while:
+                        value = self.expression(stmt.test)
                     header = self.node(stmt, 'condition', '循环检查' if isinstance(stmt, ast.While) else '取下一个元素', ['条件' if isinstance(stmt, ast.While) else '可迭代对象'],
-                                       preview=self.text(stmt.test) if isinstance(stmt, ast.While) else f'{self.text(stmt.target)} in {self.text(stmt.iter)}')
+                                       decision='while' if is_while else 'for',
+                                       preview=self.text(stmt.test) if is_while else f'{self.text(stmt.target)} in {self.text(stmt.iter)}')
                     self.edge(value, header); self.flow(tails, header)
                     exit_node = self.node(stmt, 'join', '离开循环', region_phase='end', line=getattr(stmt, 'end_lineno', stmt.lineno))
                     self.loops.append((header, exit_node, set(slots)))
@@ -445,7 +445,7 @@ class GraphBuilder(ControlFlow):
                     self.flow(tails, endpoint)
                     if self.loops: self.abrupt(stmt, endpoint, 'break' if isinstance(stmt, ast.Break) else 'continue', self.loops[-1][1 if isinstance(stmt, ast.Break) else 0])
                     tails = []; continue
-                elif isinstance(stmt, (ast.Import, ast.ImportFrom, ast.Pass, ast.Global, ast.Nonlocal)):
+                elif isinstance(stmt, (ast.Pass, ast.Global, ast.Nonlocal)):
                     endpoint = self.node(stmt, 'definition', self.text(stmt))
                 else:
                     self.warnings.append(f'第 {stmt.lineno} 行：{kind.__name__} 尚未细分')
@@ -497,29 +497,41 @@ class GraphBuilder(ControlFlow):
             graph['reading'] = reading_flow(tree.body)
         return graph
 
+    @cached_property
+    def _line_index(self):
+        # The worker reuses a completed graph until the source changes.
+        lookup = {n['id']: n for n in self.nodes}
+        order = {node_id: i for i, node_id in enumerate(lookup)}
+        lines, incoming, outgoing = {}, {}, {}
+        for node in self.nodes:
+            lines.setdefault(node['scope'], {}).setdefault(node['line'], []).append(node)
+        for index, edge in enumerate(self.edges):
+            start, end = edge['from'], edge['to']
+            if lookup[start]['scope'] != lookup[end]['scope']:
+                continue
+            outgoing.setdefault(start, []).append((index, edge))
+            if edge['kind'] in ('data', 'binding'):
+                incoming.setdefault(end, []).append(start)
+        return self.source.splitlines(), lookup, order, lines, incoming, outgoing
+
     def line_views(self, requested=None, metadata=False):
         views = []
-        source_lines = self.source.splitlines()
+        source_lines, lookup, order, lines, incoming, outgoing = self._line_index
         for scope in self.scopes:
             if requested is not None and scope['id'] != requested[0]:
                 continue
-            nodes = [n for n in self.nodes if n['scope'] == scope['id']]
-            lookup = {n['id']: n for n in nodes}
-            by_line, incoming, outgoing = {}, {}, {}
-            for node in nodes:
-                by_line.setdefault(node['line'], []).append(node)
+            by_line = lines.get(scope['id'], {})
             if metadata:
                 views.extend({'scope': scope['id'], 'line': line} for line in sorted(by_line))
                 continue
-            order = {node_id: index for index, node_id in enumerate(lookup)}
-            for index, edge in enumerate(self.edges):
-                if edge['from'] in lookup and edge['to'] in lookup:
-                    outgoing.setdefault(edge['from'], []).append((index, edge))
-                    if edge['kind'] in ('data', 'binding'):
-                        incoming.setdefault(edge['to'], []).append(edge['from'])
-            for line, line_nodes in sorted(by_line.items()):
-                if requested is not None and line != requested[1]:
-                    continue
+            if requested is None:
+                selected = sorted(by_line)
+            elif isinstance(requested[1], (int, float)) and requested[1] in by_line:
+                selected = [int(requested[1])]
+            else:
+                continue
+            for line in selected:
+                line_nodes = by_line[line]
                 core = {n['id'] for n in line_nodes}
                 visible, queue = set(core), list(core)
                 while queue:
@@ -580,24 +592,33 @@ class GraphBuilder(ControlFlow):
             # Barycentric sweeps keep the same inputs on the same side of an
             # operation and reduce crossings without moving source identities.
             order = {n['id']: i for layer in layers.values() for i, n in enumerate(layer)}
+            columns = [layers[rank] for rank in sorted(layers)]
+            sortable = [layer for layer in columns if len(layer) > 1]
+
+            def position(node):
+                linked = neighbors[node['id']]
+                return (sum(order[n] for n in linked) / len(linked)
+                        if linked else order[node['id']], node['line'])
+
             for _ in range(4):
-                for rank in sorted(layers):
-                    layers[rank].sort(key=lambda n: (
-                        sum(order[p] for p in parents[n['id']]) / len(parents[n['id']])
-                        if parents[n['id']] else order[n['id']], n['line']))
-                    for i, n in enumerate(layers[rank]): order[n['id']] = i
-                for rank in sorted(layers, reverse=True):
-                    layers[rank].sort(key=lambda n: (
-                        sum(order[c] for c in children[n['id']]) / len(children[n['id']])
-                        if children[n['id']] else order[n['id']], n['line']))
-                    for i, n in enumerate(layers[rank]): order[n['id']] = i
+                changed = False
+                for neighbors, sweep in ((parents, sortable), (children, reversed(sortable))):
+                    for layer in sweep:
+                        layer.sort(key=position)
+                        for i, n in enumerate(layer):
+                            if order[n['id']] != i:
+                                order[n['id']] = i
+                                changed = True
+                # Only stop when both directions preserved every column.
+                if not changed:
+                    break
             x = 20
-            max_height = max((sum(n['height'] for n in layer) + 24 * (len(layer)-1)
-                              for layer in layers.values()), default=100)
+            heights = {rank: sum(n['height'] for n in layer) + 24 * (len(layer) - 1)
+                       for rank, layer in layers.items()}
+            max_height = max(heights.values(), default=100)
             for rank in sorted(layers):
                 layer = layers[rank]
-                layer_height = sum(n['height'] for n in layer) + 24 * (len(layer)-1)
-                y = 24 + (max_height - layer_height) / 2
+                y = 24 + (max_height - heights[rank]) / 2
                 for n in layer:
                     n['x'], n['y'] = x, y
                     y += n['height'] + 24
@@ -605,8 +626,7 @@ class GraphBuilder(ControlFlow):
             # Align single-result layers with the average position of their
             # inputs. Keep each column collision-free after each adjustment.
             for _ in range(2):
-                for rank in sorted(layers):
-                    layer = layers[rank]
+                for layer in columns:
                     cursor = 24
                     for n in layer:
                         linked = parents[n['id']]
@@ -636,19 +656,16 @@ def main():
             if not isinstance(source, str) or len(source) > 150_000:
                 raise ValueError('代码过大或内容无效')
             mode = request.get('mode', 'full')
-            if mode == 'interactive':
-                builder = GraphBuilder(source)
-                graph = builder.build(mode)
-                compiled = builder
-            elif mode == 'line':
-                if compiled is None or compiled.source != source:
+            if mode in ('line', 'interactive'):
+                if mode == 'interactive' or compiled is None or compiled.source != source:
                     builder = GraphBuilder(source)
-                    builder.build('interactive')
+                    graph = builder.build('interactive')
                     compiled = builder
-                views = compiled.line_views((request['scope'], request['line']))
-                if not views:
-                    raise ValueError('找不到该行的节点图')
-                graph = views[0]
+                if mode == 'line':
+                    views = compiled.line_views((request['scope'], request['line']))
+                    if not views:
+                        raise ValueError('找不到该行的节点图')
+                    graph = views[0]
             else:
                 graph = code_graph(source, mode)
             response = {'id': request_id, 'graph': graph}

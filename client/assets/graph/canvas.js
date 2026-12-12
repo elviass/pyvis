@@ -427,6 +427,7 @@
     code.hidden = Boolean(shape);
     code.textContent = shape ? '' : p.code || p.detail || '';
     document.getElementById('selection-help').textContent = [p.presentation.category,
+      p.route != null || p.observed != null ? p.presentation.body : null,
       p.section?.teaching?.explanation || p.reference_label || p.role].filter(Boolean).join(' · ');
     const action = document.getElementById('selection-action');
     const label = p.collectionEntry ? '查看集合元素'
@@ -435,8 +436,8 @@
     action.hidden = !payload.manualCamera || !label;
     if (!action.hidden) action.textContent = label;
     const origin = document.getElementById('selection-origin');
-    origin.hidden = !p.origin_line;
-    if (p.origin_line) origin.textContent = `定位变量来源 · L${p.origin_line}`;
+    origin.hidden = !p.origin_line && !p.context;
+    if (!origin.hidden) origin.textContent = p.origin_line ? `定位变量来源 · L${p.origin_line}` : `定位关联行 · L${p.line}`;
     const structure = document.getElementById('selection-structure');
     structure.replaceChildren();
     if (showInspector && shape) showCollection(structure, shape);
@@ -474,7 +475,7 @@
   canvas.onNodeDeselected = () => {
     if (!Object.keys(canvas.selected_nodes || {}).length) clearSelection();
   };
-  document.getElementById('selection-origin').onclick = () => bridge('source', { line: selectedSpec.origin_line });
+  document.getElementById('selection-origin').onclick = () => bridge('source', { line: selectedSpec.origin_line || selectedSpec.line });
   canvas.getNodeMenuOptions = node => [
     { content: '定位代码', callback: () => select(node, true) },
     node.pyvis.collectionEntry ? { content: '查看集合元素', callback: () => activate(node.pyvis) }

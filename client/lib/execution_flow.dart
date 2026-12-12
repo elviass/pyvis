@@ -8,8 +8,7 @@ class FlowPlace {
 }
 
 bool isLearningStop(Map e) =>
-    e['kind'] == 'statement' ||
-    (e['kind'] == 'call' && (e['frames'] as List? ?? []).length > 1);
+    e['kind'] == 'statement' || (e['kind'] == 'call' && (e['frames'] as List? ?? []).length > 1);
 
 class ExecutionRecording {
   final _heaps = RecordingHeaps();
@@ -26,8 +25,7 @@ class ExecutionRecording {
   void readHeapTables(Map<String, dynamic> archive) =>
       _heaps.readTables(archive['objects'], archive['heap_blocks']);
 
-  Map<String, dynamic> readHeapReferences(Map<String, dynamic> event) =>
-      _heaps.readEvent(event);
+  Map<String, dynamic> readHeapReferences(Map<String, dynamic> event) => _heaps.readEvent(event);
 
   Map<String, dynamic> get compactArchive => {
         'version': 2,
@@ -70,14 +68,11 @@ class ExecutionFlow {
   const ExecutionFlow(this.previous, this.current, this.next, this.transition);
 }
 
-ExecutionFlow executionFlow(
-    Map<String, dynamic> event, List<Map<String, dynamic>> events, Map sources,
+ExecutionFlow executionFlow(Map<String, dynamic> event, List<Map<String, dynamic>> events, Map sources,
     {bool finished = true}) {
   String code(String file, int? line) {
     final lines = '${sources[file] ?? ''}'.split('\n');
-    return line == null || line < 1 || line > lines.length
-        ? ''
-        : lines[line - 1].trim();
+    return line == null || line < 1 || line > lines.length ? '' : lines[line - 1].trim();
   }
 
   FlowPlace place(Map e) {
@@ -86,8 +81,8 @@ ExecutionFlow executionFlow(
     final file = '${e['file'] ?? ''}';
     final line = e['line'] as int?;
     final name = '${frame['name'] ?? ''}';
-    return FlowPlace(e['kind'] == 'call' ? '进入 $name' : '第 $line 行',
-        '${e['code'] ?? code(file, line)}', file, line, frame['id']);
+    return FlowPlace(e['kind'] == 'call' ? '进入 $name' : '第 $line 行', '${e['code'] ?? code(file, line)}', file,
+        line, frame['id']);
   }
 
   final seq = event['seq'] as int;
@@ -102,12 +97,10 @@ ExecutionFlow executionFlow(
       break;
     }
     if (e['kind'] == 'return' && (e['frames'] as List).length > 1) {
-      final caller =
-          (e['frames'] as List)[(e['frames'] as List).length - 2] as Map;
+      final caller = (e['frames'] as List)[(e['frames'] as List).length - 2] as Map;
       final file = '${caller['file']}';
       final line = caller['line'] as int?;
-      next =
-          FlowPlace('回到第 $line 行', code(file, line), file, line, caller['id']);
+      next = FlowPlace('回到第 $line 行', code(file, line), file, line, caller['id']);
       transition = '返回调用处';
       break;
     }
@@ -119,8 +112,7 @@ ExecutionFlow executionFlow(
           current.line != null &&
           next.line! <= current.line!) {
         transition = '回到前面';
-      } else if (const ['If', 'While', 'For']
-          .contains(event['statement_type'])) {
+      } else if (const ['If', 'While', 'For'].contains(event['statement_type'])) {
         transition = '实际选择的路';
       }
       break;
@@ -140,8 +132,7 @@ ExecutionFlow executionFlow(
     final caller = frames[frames.length - 2] as Map;
     final file = '${caller['file']}';
     final line = caller['line'] as int?;
-    previous =
-        FlowPlace('第 $line 行', code(file, line), file, line, caller['id']);
+    previous = FlowPlace('第 $line 行', code(file, line), file, line, caller['id']);
   }
   return ExecutionFlow(previous, current, next, transition);
 }

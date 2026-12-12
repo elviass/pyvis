@@ -581,6 +581,7 @@ void main() {
     await realIo(tester, () async {
       await tester.tap(find.byTooltip('直接运行').first);
     });
+    await waitForRealIo(tester, find.byType(LineTheater));
     final before =
         tester.widget<LineTheater>(find.byType(LineTheater)).events.length;
     await tester.tap(find.byTooltip('停止运行'));
@@ -657,6 +658,7 @@ void main() {
     expect(find.byKey(const ValueKey('reading-taken-4:4-0')), findsOneWidget);
     expect(find.byKey(const ValueKey('reading-taken-4:4-1')), findsNothing);
     await show(5, back: true);
+    expect(find.text('0 + 1 → 1，存入 total'), findsOneWidget);
     expect(find.byKey(const ValueKey('reading-return-3:0')), findsOneWidget);
     expect(find.text('原来 0'), findsOneWidget);
     expect(find.text('查看行内过程'), findsOneWidget);

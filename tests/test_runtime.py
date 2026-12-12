@@ -134,6 +134,17 @@ print(ref() is None)
             entry.write_text('import broken\n')
             self.assertEqual(Recorder().run(entry)['error']['file'], str(broken.resolve()))
 
+    def test_snapshot_scalar_limits_and_types(self):
+        from pyvis_runtime.engine import Snapshot
+
+        values = Snapshot().capture([], (True, 1 << 4095, 1 << 4096, '字' * 2001))['values']
+        self.assertEqual(values, [
+            {'type': 'bool', 'value': True},
+            {'type': 'int', 'value': 1 << 4095},
+            {'type': 'int', 'value': '<大整数>'},
+            {'type': 'str', 'value': '字' * 2000},
+        ])
+
     def test_snapshot_budget_preserves_resolvable_references(self):
         from pyvis_runtime.engine import Snapshot
 

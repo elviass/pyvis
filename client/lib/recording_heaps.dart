@@ -14,8 +14,7 @@ class RecordingHeaps {
   var _previousIds = <String, int>{};
   List<int> _previousBlocks = const [];
 
-  Map<String, dynamic> capture(Map<String, dynamic> event,
-      {required bool compareFullObjects}) {
+  Map<String, dynamic> capture(Map<String, dynamic> event, {required bool compareFullObjects}) {
     final heap = event['heap'];
     if (heap is _RecordedHeap && identical(heap._store, this)) return event;
     if (heap is! Map<String, dynamic>) return event;
@@ -30,8 +29,7 @@ class RecordingHeaps {
       var blocks = _previousBlocks;
       final saved = {...event};
       if (before is Map<String, dynamic>) {
-        (ids, blocks) =
-            _capture(before['heap'], ids, blocks, compareFullObjects);
+        (ids, blocks) = _capture(before['heap'], ids, blocks, compareFullObjects);
         saved['before'] = {...before, 'heap': _RecordedHeap(this, blocks)};
       }
       (ids, blocks) = _capture(heap, ids, blocks, compareFullObjects);
@@ -49,11 +47,8 @@ class RecordingHeaps {
     }
   }
 
-  (Map<String, int>, List<int>) _capture(
-      Map<String, dynamic> heap,
-      Map<String, int> previous,
-      List<int> previousBlocks,
-      bool compareFullObjects) {
+  (Map<String, int>, List<int>) _capture(Map<String, dynamic> heap, Map<String, int> previous,
+      List<int> previousBlocks, bool compareFullObjects) {
     final ids = <String, int>{};
     final versions = Uint32List(heap.length);
     var offset = 0;
@@ -64,9 +59,7 @@ class RecordingHeaps {
       if (value == null) {
         if (prior == null) throw const FormatException('执行记录缺少前置对象');
         version = prior;
-      } else if (compareFullObjects &&
-          prior != null &&
-          _sameJson(_objects[prior].$2, value)) {
+      } else if (compareFullObjects && prior != null && _sameJson(_objects[prior].$2, value)) {
         version = prior;
       } else {
         version = _objects.length;
@@ -80,8 +73,7 @@ class RecordingHeaps {
     for (var start = 0; start < versions.length; start += _blockSize) {
       final end = (start + _blockSize).clamp(0, versions.length);
       final block = blocks.length;
-      final prior =
-          block < previousBlocks.length ? previousBlocks[block] : null;
+      final prior = block < previousBlocks.length ? previousBlocks[block] : null;
       if (prior != null && _matches(_blocks[prior], versions, start, end)) {
         blocks.add(prior);
       } else {
@@ -101,8 +93,7 @@ class RecordingHeaps {
   }
 
   Map<String, dynamic> _lookup(_RecordedHeap heap) {
-    final values = _cache.remove(heap) ??
-        {for (final (id, value) in heap._objects) id: value};
+    final values = _cache.remove(heap) ?? {for (final (id, value) in heap._objects) id: value};
     _cache[heap] = values;
     if (_cache.length > _cachedHeaps) _cache.remove(_cache.keys.first);
     return values;
@@ -113,15 +104,17 @@ class RecordingHeaps {
         'heap_blocks': _blocks,
       };
 
-  Map<String, dynamic> archiveEvent(Map<String, dynamic> event) {
-    List<int> blocks(Object? heap) =>
-        heap is _RecordedHeap ? heap._blocks : const [];
+  Map<String, dynamic> archiveEvent(Map<String, dynamic> event) =>
+      _mapHeaps(event, (heap) => heap is _RecordedHeap ? heap._blocks : const <int>[]);
+
+  Map<String, dynamic> readEvent(Map<String, dynamic> event) => _mapHeaps(event, _readHeap);
+
+  Map<String, dynamic> _mapHeaps(Map<String, dynamic> event, Object Function(Object?) convert) {
     final before = event['before'];
     return {
       ...event,
-      'heap': blocks(event['heap']),
-      if (before is Map<String, dynamic>)
-        'before': {...before, 'heap': blocks(before['heap'])},
+      'heap': convert(event['heap']),
+      if (before is Map<String, dynamic>) 'before': {...before, 'heap': convert(before['heap'])},
     };
   }
 
@@ -139,32 +132,20 @@ class RecordingHeaps {
       _objects.add((object[0], object[1]));
     }
     for (final block in blocks) {
-      _blocks.add(Uint32List.fromList(
-          _indices(block, _objects.length, _blockSize, '快照对象索引')));
+      _blocks.add(Uint32List.fromList(_indices(block, _objects.length, _blockSize, '快照对象索引')));
       if (_blocks.last.isEmpty) {
         throw const FormatException('执行记录中的快照对象索引无效');
       }
     }
   }
 
-  Map<String, dynamic> readEvent(Map<String, dynamic> event) {
-    final before = event['before'];
-    return {
-      ...event,
-      'heap': _readHeap(event['heap']),
-      if (before is Map<String, dynamic>)
-        'before': {...before, 'heap': _readHeap(before['heap'])},
-    };
-  }
-
   _RecordedHeap _readHeap(Object? value) {
-    final blocks = _indices(value, _blocks.length,
-        (maxSnapshotObjects + _blockSize - 1) ~/ _blockSize, '快照索引');
+    final blocks =
+        _indices(value, _blocks.length, (maxSnapshotObjects + _blockSize - 1) ~/ _blockSize, '快照索引');
     return _RecordedHeap(this, blocks);
   }
 
-  static List<int> _indices(
-      Object? value, int available, int limit, String label) {
+  static List<int> _indices(Object? value, int available, int limit, String label) {
     if (value is! List ||
         value.length > limit ||
         value.any((id) => id is! int || id < 0 || id >= available)) {
@@ -194,8 +175,7 @@ class _RecordedHeap extends MapBase<String, dynamic> {
   Iterable<dynamic> get values => _objects.map((object) => object.$2);
 
   @override
-  int get length =>
-      _blocks.fold(0, (count, block) => count + _store._blocks[block].length);
+  int get length => _blocks.fold(0, (count, block) => count + _store._blocks[block].length);
 
   @override
   void forEach(void Function(String, dynamic) action) {
@@ -208,8 +188,7 @@ class _RecordedHeap extends MapBase<String, dynamic> {
   dynamic operator [](Object? key) => _store._lookup(this)[key];
 
   @override
-  void operator []=(String key, dynamic value) =>
-      throw UnsupportedError('快照不可修改');
+  void operator []=(String key, dynamic value) => throw UnsupportedError('快照不可修改');
 
   @override
   void clear() => throw UnsupportedError('快照不可修改');
@@ -226,8 +205,7 @@ bool _sameJson(Object? old, Object? next) {
     final entries = next.entries.iterator;
     for (final entry in old.entries) {
       entries.moveNext();
-      if (entry.key != entries.current.key ||
-          !_sameJson(entry.value, entries.current.value)) {
+      if (entry.key != entries.current.key || !_sameJson(entry.value, entries.current.value)) {
         return false;
       }
     }
@@ -241,9 +219,7 @@ bool _sameJson(Object? old, Object? next) {
     return true;
   }
   if (old is num && next is num) {
-    return (old is int) == (next is int) &&
-        old == next &&
-        old.isNegative == next.isNegative;
+    return (old is int) == (next is int) && old == next && old.isNegative == next.isNegative;
   }
   return old == next;
 }

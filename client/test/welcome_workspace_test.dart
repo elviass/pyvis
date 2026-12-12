@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:pyvis_editor/about_pyvis.dart';
 import 'package:pyvis_editor/main.dart';
 import 'package:pyvis_editor/welcome_workspace.dart';
 
@@ -41,6 +42,10 @@ void main() {
 
   testWidgets('welcome About opens, copies its details and closes',
       (tester) async {
+    final pubspec =
+        await tester.runAsync(() => rootBundle.loadString('pubspec.yaml'));
+    final version = RegExp(r'^version: ([^+\s]+)', multiLine: true)
+        .firstMatch(pubspec!)!.group(1);
     String? copied;
     final messenger = tester.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
@@ -53,14 +58,15 @@ void main() {
         messenger.setMockMethodCallHandler(SystemChannels.platform, null));
     await tester.pumpWidget(const PyvisApp(startOnWelcome: true));
     await tester.tap(find.text('关于 Pyvis'));
-    await tester.pumpAndSettle();
-    // Allow the interpreter probe to finish even on hosts without Python.
-    await tester.pump(const Duration(seconds: 5));
+    await tester.runAsync(() async {
+      await tester.pumpAndSettle();
+      await tester.widget<PyvisAboutDialog>(find.byType(PyvisAboutDialog)).python;
+    });
     await tester.pumpAndSettle();
     await tester.tap(find.text('复制信息'));
     await tester.pump();
-    expect(find.text('Pyvis v0.1.1'), findsOneWidget);
-    expect(copied, startsWith('Pyvis v0.1.1\n'));
+    expect(find.text('Pyvis v$version'), findsOneWidget);
+    expect(copied, startsWith('Pyvis v$version\n'));
     expect(copied, contains('构建号'));
     expect(copied, contains('Dart'));
     expect(find.text('已复制'), findsOneWidget);

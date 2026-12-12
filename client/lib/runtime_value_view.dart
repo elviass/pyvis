@@ -31,16 +31,10 @@ List<(String, dynamic)> valueEntries(dynamic value, Map heap) {
     return [for (var i = 0; i < items.length; i++) ('[$i]', items[i])];
   }
   if (object['entries'] is List) {
-    return [
-      for (final pair in object['entries'] as List)
-        (plainValue(pair[0], heap), pair[1])
-    ];
+    return [for (final pair in object['entries'] as List) (plainValue(pair[0], heap), pair[1])];
   }
   if (object['attributes'] is Map) {
-    return [
-      for (final entry in (object['attributes'] as Map).entries)
-        ('${entry.key}', entry.value)
-    ];
+    return [for (final entry in (object['attributes'] as Map).entries) ('${entry.key}', entry.value)];
   }
   return [];
 }
@@ -49,20 +43,17 @@ class RuntimeValueView extends StatelessWidget {
   final SceneValue value;
   final SceneValue? previous;
   final bool compact;
-  const RuntimeValueView(
-      {super.key, required this.value, this.previous, this.compact = false});
+  const RuntimeValueView({super.key, required this.value, this.previous, this.compact = false});
 
-  void inspect(BuildContext context) => showDialog<void>(
-      context: context, builder: (context) => _ValueInspector(root: value));
+  void inspect(BuildContext context) =>
+      showDialog<void>(context: context, builder: (context) => _ValueInspector(root: value));
 
   @override
   Widget build(BuildContext context) {
     final entries = valueEntries(value.value, value.heap);
     final object = value.value is Map ? value.heap[value.value['ref']] : null;
     final structured = object is Map &&
-        (object['items'] is List ||
-            object['entries'] is List ||
-            object['attributes'] is Map);
+        (object['items'] is List || object['entries'] is List || object['attributes'] is Map);
     if (!structured) {
       final text = valueSummary(value.value, value.heap);
       return Column(mainAxisSize: MainAxisSize.min, children: [
@@ -70,59 +61,45 @@ class RuntimeValueView extends StatelessWidget {
             maxLines: compact ? 2 : 3,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-                fontFamily: 'JetBrains Mono',
-                fontSize: compact ? 15 : 21,
-                fontWeight: FontWeight.w600)),
+                fontFamily: 'JetBrains Mono', fontSize: compact ? 15 : 21, fontWeight: FontWeight.w600)),
         if (text.length > (compact ? 50 : 90) || text.contains('\n'))
-          TextButton(
-              onPressed: () => inspect(context), child: const Text('查看完整值'))
+          TextButton(onPressed: () => inspect(context), child: const Text('查看完整值'))
       ]);
     }
     final oldEntries = previous == null
         ? <String, dynamic>{}
-        : Map.fromEntries(valueEntries(previous!.value, previous!.heap)
-            .map((e) => MapEntry(e.$1, e.$2)));
-    return Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(valueSummary(value.value, value.heap),
-              style: const TextStyle(color: Color(0xffa5c7ff), fontSize: 13)),
-          const SizedBox(height: 5),
-          for (final entry in entries.take(compact ? 2 : 4))
-            Builder(builder: (context) {
-              final changed = previous != null &&
-                  (!oldEntries.containsKey(entry.$1) ||
-                      plainValue(oldEntries[entry.$1], previous!.heap) !=
-                          plainValue(entry.$2, value.heap));
-              return Container(
-                  padding: const EdgeInsets.symmetric(vertical: 4),
-                  color: changed ? const Color(0xff2d4838) : null,
-                  child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(
-                            flex: 2,
-                            child: Text(entry.$1,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                    color: Color(0xffaeb6c2), fontSize: 12))),
-                        const SizedBox(width: 6),
-                        Expanded(
-                            flex: 3,
-                            child: Text(valueSummary(entry.$2, value.heap),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontSize: 12)))
-                      ]));
-            }),
-          TextButton(
-              onPressed: () => inspect(context),
-              child: Text(
-                  entries.isEmpty ? '查看内容' : '展开内容（${entries.length} 项已记录）',
-                  style: const TextStyle(fontSize: 11)))
-        ]);
+        : Map.fromEntries(valueEntries(previous!.value, previous!.heap).map((e) => MapEntry(e.$1, e.$2)));
+    return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Text(valueSummary(value.value, value.heap),
+          style: const TextStyle(color: Color(0xffa5c7ff), fontSize: 13)),
+      const SizedBox(height: 5),
+      for (final entry in entries.take(compact ? 2 : 4))
+        Builder(builder: (context) {
+          final changed = previous != null &&
+              (!oldEntries.containsKey(entry.$1) ||
+                  plainValue(oldEntries[entry.$1], previous!.heap) != plainValue(entry.$2, value.heap));
+          return Container(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              color: changed ? const Color(0xff2d4838) : null,
+              child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Expanded(
+                    flex: 2,
+                    child: Text(entry.$1,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: Color(0xffaeb6c2), fontSize: 12))),
+                const SizedBox(width: 6),
+                Expanded(
+                    flex: 3,
+                    child: Text(valueSummary(entry.$2, value.heap),
+                        maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)))
+              ]));
+        }),
+      TextButton(
+          onPressed: () => inspect(context),
+          child: Text(entries.isEmpty ? '查看内容' : '展开内容（${entries.length} 项已记录）',
+              style: const TextStyle(fontSize: 11)))
+    ]);
   }
 }
 
@@ -140,8 +117,7 @@ class _ValueInspectorState extends State<_ValueInspector> {
   static const mono = TextStyle(fontFamily: 'JetBrains Mono', fontSize: 13);
   Map get heap => widget.root.heap;
 
-  (String, dynamic) get selected =>
-      stack.lastOrNull ?? (widget.root.label, widget.root.value);
+  (String, dynamic) get selected => stack.lastOrNull ?? (widget.root.label, widget.root.value);
 
   Map? object(dynamic raw) => raw is Map ? heap[raw['ref']] as Map? : null;
 
@@ -180,8 +156,7 @@ class _ValueInspectorState extends State<_ValueInspector> {
         }
         names.add(label);
       }
-      if (common != null &&
-          (common.length != names.length || !common.every(names.contains))) {
+      if (common != null && (common.length != names.length || !common.every(names.contains))) {
         return const [];
       }
       common ??= names;
@@ -217,16 +192,12 @@ class _ValueInspectorState extends State<_ValueInspector> {
                 child: Text(label,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                        fontSize: 18, fontWeight: FontWeight.w600))),
+                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600))),
             if (browsable(raw))
-              Text(valueSummary(raw, heap),
-                  style: const TextStyle(color: muted, fontSize: 12))
+              Text(valueSummary(raw, heap), style: const TextStyle(color: muted, fontSize: 12))
           ]),
           if (stack.isNotEmpty)
-            Text(
-                [widget.root.label, ...stack.map((step) => step.$1)]
-                    .join(' / '),
+            Text([widget.root.label, ...stack.map((step) => step.$1)].join(' / '),
                 key: const ValueKey('value-path'),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
@@ -245,21 +216,17 @@ class _ValueInspectorState extends State<_ValueInspector> {
                             : plainValue(raw, heap),
                         style: mono))
                 : _table(current, entries, columns)),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(context), child: const Text('关闭'))
-        ]);
+        actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('关闭'))]);
   }
 
-  Widget _table(
-      Map? current, List<(String, dynamic)> entries, List<String> columns) {
+  Widget _table(Map? current, List<(String, dynamic)> entries, List<String> columns) {
     final header = current?['entries'] is List
         ? '键'
         : current?['attributes'] is Map
             ? '属性'
             : '索引';
-    final truncated = current?['truncated'] == true ||
-        (current?['length'] as int? ?? entries.length) > entries.length;
+    final truncated =
+        current?['truncated'] == true || (current?['length'] as int? ?? entries.length) > entries.length;
     return LayoutBuilder(builder: (context, size) {
       final tableWidth = columns.isEmpty
           ? size.maxWidth
@@ -270,51 +237,36 @@ class _ValueInspectorState extends State<_ValueInspector> {
               scrollDirection: Axis.horizontal,
               child: SizedBox(
                   width: tableWidth,
-                  child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Table(
-                            columnWidths: {
-                              0: columns.isEmpty
-                                  ? const FlexColumnWidth(1)
-                                  : const FixedColumnWidth(76)
-                            },
-                            defaultColumnWidth: columns.isEmpty
-                                ? const FlexColumnWidth(2)
-                                : const FlexColumnWidth(),
-                            defaultVerticalAlignment:
-                                TableCellVerticalAlignment.middle,
-                            border: const TableBorder(
-                                horizontalInside:
-                                    BorderSide(color: PyvisColors.border)),
-                            children: [
-                              TableRow(
-                                  decoration: const BoxDecoration(
-                                      color: PyvisColors.raised),
-                                  children: [
-                                    for (final item in [
-                                      header,
-                                      ...(columns.isEmpty ? ['值'] : columns)
-                                    ])
-                                      Padding(
-                                          padding: const EdgeInsets.symmetric(
-                                              horizontal: 9, vertical: 8),
-                                          child: Text(item,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: const TextStyle(
-                                                  fontSize: 12, color: muted)))
-                                  ]),
-                              for (var i = 0; i < entries.length; i++)
-                                _row(entries[i], columns, i.isOdd)
-                            ]),
-                        if (truncated)
-                          Padding(
-                              padding: const EdgeInsets.all(8),
-                              child: Text('此快照记录了 ${entries.length} 项',
-                                  style: const TextStyle(
-                                      fontSize: 12, color: muted)))
-                      ]))));
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                    Table(
+                        columnWidths: {
+                          0: columns.isEmpty ? const FlexColumnWidth(1) : const FixedColumnWidth(76)
+                        },
+                        defaultColumnWidth:
+                            columns.isEmpty ? const FlexColumnWidth(2) : const FlexColumnWidth(),
+                        defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+                        border: const TableBorder(horizontalInside: BorderSide(color: PyvisColors.border)),
+                        children: [
+                          TableRow(decoration: const BoxDecoration(color: PyvisColors.raised), children: [
+                            for (final item in [
+                              header,
+                              ...(columns.isEmpty ? ['值'] : columns)
+                            ])
+                              Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
+                                  child: Text(item,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 12, color: muted)))
+                          ]),
+                          for (var i = 0; i < entries.length; i++) _row(entries[i], columns, i.isOdd)
+                        ]),
+                    if (truncated)
+                      Padding(
+                          padding: const EdgeInsets.all(8),
+                          child: Text('此快照记录了 ${entries.length} 项',
+                              style: const TextStyle(fontSize: 12, color: muted)))
+                  ]))));
     });
   }
 
@@ -322,21 +274,15 @@ class _ValueInspectorState extends State<_ValueInspector> {
     final (label, raw) = entry;
     final fields = columns.isEmpty
         ? const <String, dynamic>{}
-        : {
-            for (final pair in object(raw)!['entries'] as List)
-              pair[0]['value'] as String: pair[1]
-          };
+        : {for (final pair in object(raw)!['entries'] as List) pair[0]['value'] as String: pair[1]};
     return TableRow(
-        decoration: BoxDecoration(
-            color: alternate ? PyvisColors.raised : PyvisColors.surface),
+        decoration: BoxDecoration(color: alternate ? PyvisColors.raised : PyvisColors.surface),
         children: [
           if (columns.isEmpty)
             Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
                 child: Text(label,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: mono.copyWith(color: muted)))
+                    maxLines: 2, overflow: TextOverflow.ellipsis, style: mono.copyWith(color: muted)))
           else
             _cell(label, raw, shown: label),
           if (columns.isEmpty)
@@ -349,25 +295,16 @@ class _ValueInspectorState extends State<_ValueInspector> {
   Widget _cell(String label, dynamic raw, {String? shown}) {
     final reference = refersToAncestor(raw);
     final text = shown ?? (reference ? '引用上层对象' : valueSummary(raw, heap));
-    final open = !reference &&
-        (browsable(raw) || text.length > 120 || text.contains('\n'));
-    final color = open || reference
-        ? blue
-        : pyvisTypeColor(raw is Map ? raw['type'] as String? : null);
+    final open = !reference && (browsable(raw) || text.length > 120 || text.contains('\n'));
+    final color = open || reference ? blue : pyvisTypeColor(raw is Map ? raw['type'] as String? : null);
     final data = Padding(
         padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 9),
         child: Row(children: [
           Expanded(
               child: Text(text,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: mono.copyWith(color: color))),
-          if (open && browsable(raw))
-            const Icon(Icons.chevron_right, size: 15, color: blue)
+                  maxLines: 2, overflow: TextOverflow.ellipsis, style: mono.copyWith(color: color))),
+          if (open && browsable(raw)) const Icon(Icons.chevron_right, size: 15, color: blue)
         ]));
-    return open
-        ? InkWell(
-            onTap: () => setState(() => stack.add((label, raw))), child: data)
-        : data;
+    return open ? InkWell(onTap: () => setState(() => stack.add((label, raw))), child: data) : data;
   }
 }

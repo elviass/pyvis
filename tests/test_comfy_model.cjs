@@ -402,3 +402,49 @@ test('portrait overview stacks folded sections while preserving graph connection
   assert.ok(new Set(portrait.nodes.map(n => n.base[1])).size >
       new Set(landscape.nodes.map(n => n.base[1])).size);
 });
+
+test('recorded values label only observed reads, calculations and writes', () => {
+  const graph = parse('x=2\ny=x*3\n');
+  const data = payload(graph);
+  const row = data.nodes.filter(n => n.line === 2);
+  const read = row.find(n => n.kind === 'read');
+  assert.deepEqual(read.span, [2, 2, 2, 3]);
+  read.observed = '2';
+  row.find(n => n.kind === 'operator').observed = '6';
+  row.find(n => n.kind === 'write').observed = '6';
+  const scene = model.buildScene({...data, compactNodes: true});
+  const labels = scene.nodes.map(n => n.presentation.body);
+  for (const text of ['读到 2', '算出 6', '保存为 6']) assert.ok(labels.includes(text));
+  assert.ok(!labels.includes('保存为 2'));
+  realEngine(scene);
+});
+
+test('an observed decision highlights one actual guard and leaves static routes neutral', () => {
+  const ast = parse('if x > 0:\n    y=1\nelse:\n    y=0\n');
+  const line = ast.line_views.find(v => v.line === 1);
+  for (const taken of [true, false, undefined]) {
+    const nodes = line.nodes.map(n => {
+      if (taken == null || (!n.decision && n.arm == null)) return n;
+      return {...n, route: n.decision ? taken : n.arm === taken, destination: taken ? 2 : 4};
+    });
+    const scene = model.buildScene({...line, nodes, compactNodes: true});
+    const paths = scene.links.filter(e => e.kind === 'guard');
+    assert.equal(paths.length, 2);
+    const decision = scene.nodes.find(n => n.decision);
+    for (const branch of scene.nodes.filter(n => n.kind === 'branch')) {
+      assert.ok(branch.x > decision.x + decision.width);
+      if (branch.route) assert.equal(branch.previewLines, 2);
+    }
+    const chosen = paths.filter(e => e.color === '#83dfbb');
+    assert.equal(chosen.length, taken == null ? 0 : 1);
+    if (taken != null) {
+      assert.equal(model.focusNode(scene, null, 1).decision, 'if');
+      assert.equal(scene.nodes.find(n => n.id === chosen[0].to).arm, taken);
+      assert.ok(scene.nodes.some(n => n.presentation.body === '本次跳过'));
+      assert.ok(scene.nodes.some(n => n.presentation.body === '本次到第 ' + (taken ? 2 : 4) + ' 行'));
+    } else {
+      assert.ok(paths.every(e => e.color === model.colors.EXEC));
+    }
+    realEngine(scene);
+  }
+});

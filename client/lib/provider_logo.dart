@@ -24,15 +24,13 @@ const providerLogos = <String, String>{
   'custom': 'assets/ide/brand/model.svg',
 };
 
-String providerLogoAsset(String provider) =>
-    providerLogos[provider] ?? providerLogos['custom']!;
+String providerLogoAsset(String provider) => providerLogos[provider] ?? providerLogos['custom']!;
 
 class ProviderLogo extends StatelessWidget {
   final String provider;
   final double size;
   final Color color;
-  const ProviderLogo(this.provider,
-      {super.key, this.size = 18, this.color = PyvisColors.text});
+  const ProviderLogo(this.provider, {super.key, this.size = 18, this.color = PyvisColors.text});
 
   @override
   Widget build(BuildContext context) => SvgPicture.asset(

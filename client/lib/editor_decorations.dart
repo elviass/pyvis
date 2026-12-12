@@ -15,13 +15,11 @@ class InlineCodeSuggestion {
 }
 
 /// Context continuations stay in the presentation layer until Tab accepts them.
-InlineCodeSuggestion? inlineSuggestion(
-    CodeLineEditingController editor, Map analysis) {
+InlineCodeSuggestion? inlineSuggestion(CodeLineEditingController editor, Map analysis) {
   final selection = editor.selection;
   if (!selection.isCollapsed || editor.isComposing) return null;
   final lines = editor.text.split('\n');
-  final line = editor.index2lineIndex(selection.extentIndex),
-      column = selection.extentOffset;
+  final line = editor.index2lineIndex(selection.extentIndex), column = selection.extentOffset;
   if (line >= lines.length || column != lines[line].length) return null;
   final prefix = lines[line];
   if (!pythonCodePosition([...lines.take(line), prefix].join('\n'))) {
@@ -31,20 +29,17 @@ InlineCodeSuggestion? inlineSuggestion(
   final typed = prefix.substring(indent.length);
   if (typed.isEmpty) return null;
   final following = lines.skip(line + 1).where((s) => s.trim().isNotEmpty);
-  final hasBody = following.isNotEmpty &&
-      RegExp(r'^\s*').firstMatch(following.first)![0]!.length > indent.length;
+  final hasBody =
+      following.isNotEmpty && RegExp(r'^\s*').firstMatch(following.first)![0]!.length > indent.length;
   final symbols = ((analysis['symbols'] as List?) ?? []).cast<Map>().where((s) {
     final start = s['start'] as int? ?? 0, end = s['end'] as int? ?? 0;
-    return (start == 0 || (line + 1 >= start && line + 1 <= end + 1)) &&
-        (s['line'] as int? ?? 0) <= line + 1;
+    return (start == 0 || (line + 1 >= start && line + 1 <= end + 1)) && (s['line'] as int? ?? 0) <= line + 1;
   }).toList()
-    ..sort(
-        (a, b) => (b['line'] as int? ?? 0).compareTo(a['line'] as int? ?? 0));
+    ..sort((a, b) => (b['line'] as int? ?? 0).compareTo(a['line'] as int? ?? 0));
   final candidates = <String>[];
   if (RegExp(r'^for(?:\s|$)').hasMatch(typed)) {
     final parts = RegExp(r'^for\s+(.*?)\s+in(?:\s+(.*))?$').firstMatch(typed);
-    var variables =
-        parts?.group(1) ?? typed.replaceFirst(RegExp(r'^for\s*'), '');
+    var variables = parts?.group(1) ?? typed.replaceFirst(RegExp(r'^for\s*'), '');
     // The final 'in' may still be a partially entered keyword.
     variables = variables.replaceFirst(RegExp(r'\s+i(?:n)?$'), '');
     final valid = RegExp(r'^[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]*\w*)?$');
@@ -59,24 +54,19 @@ InlineCodeSuggestion? inlineSuggestion(
         if (binding.trimRight().endsWith(',')) binding += ' value';
         final items = !explicit || pair;
         final iterable = items ? '$name.items()' : name;
-        candidates.add(
-            'for $binding in $iterable:${hasBody ? '' : '\n$indent    print($binding)'}');
+        candidates.add('for $binding in $iterable:${hasBody ? '' : '\n$indent    print($binding)'}');
         if (!explicit) {
-          candidates.add(
-              'for key in $name:${hasBody ? '' : '\n$indent    print(key)'}');
+          candidates.add('for key in $name:${hasBody ? '' : '\n$indent    print(key)'}');
         }
-      } else if (const ['list', 'tuple', 'set', 'str', 'range']
-          .contains(kind)) {
+      } else if (const ['list', 'tuple', 'set', 'str', 'range'].contains(kind)) {
         var binding = explicit ? variables : 'item';
         if (binding.trimRight().endsWith(',')) binding += ' item';
         final iterable = pair ? 'enumerate($name)' : name;
-        candidates.add(
-            'for $binding in $iterable:${hasBody ? '' : '\n$indent    print($binding)'}');
+        candidates.add('for $binding in $iterable:${hasBody ? '' : '\n$indent    print($binding)'}');
       } else if (kind == 'int') {
         final binding = explicit ? variables : 'i';
         if (!pair) {
-          candidates.add(
-              'for $binding in range($name):${hasBody ? '' : '\n$indent    print($binding)'}');
+          candidates.add('for $binding in range($name):${hasBody ? '' : '\n$indent    print($binding)'}');
         }
       }
     }
@@ -85,53 +75,39 @@ InlineCodeSuggestion? inlineSuggestion(
         'try:${hasBody ? '' : '\n$indent    pass\n${indent}except Exception as error:\n$indent    print(error)'}');
   } else if (RegExp(r'^while(?:\s|$)').hasMatch(typed)) {
     for (final symbol in symbols.where((s) => s['detail'] == 'bool')) {
-      candidates.add(
-          'while ${symbol['name']}:${hasBody ? '' : '\n$indent    break'}');
+      candidates.add('while ${symbol['name']}:${hasBody ? '' : '\n$indent    break'}');
     }
     candidates.add('while True:${hasBody ? '' : '\n$indent    break'}');
   } else if (RegExp(r'^def [A-Za-z_]\w*(?:\(\))?:?$').hasMatch(typed)) {
     final name = RegExp(r'^def ([A-Za-z_]\w*)').firstMatch(typed)!.group(1)!;
     candidates.add('def $name():${hasBody ? '' : '\n$indent    pass'}');
   } else if (RegExp(r'^if(?:\s|$)').hasMatch(typed)) {
-    for (final symbol in symbols.where((s) => const [
-          'bool',
-          'list',
-          'dict',
-          'str',
-          'set',
-          'tuple'
-        ].contains(s['detail']))) {
-      candidates
-          .add('if ${symbol['name']}:${hasBody ? '' : '\n$indent    pass'}');
+    for (final symbol in symbols
+        .where((s) => const ['bool', 'list', 'dict', 'str', 'set', 'tuple'].contains(s['detail']))) {
+      candidates.add('if ${symbol['name']}:${hasBody ? '' : '\n$indent    pass'}');
     }
   }
   // Commas can be typed with or without spaces; do not rewrite what was typed.
-  String compact(String value) =>
-      value.replaceAll(RegExp(r'(?<=,)\s+|\s+(?=,)'), '');
+  String compact(String value) => value.replaceAll(RegExp(r'(?<=,)\s+|\s+(?=,)'), '');
   for (final candidate in candidates) {
     var consumed = 0;
-    while (consumed <= candidate.length &&
-        compact(candidate.substring(0, consumed)) != compact(typed)) {
+    while (consumed <= candidate.length && compact(candidate.substring(0, consumed)) != compact(typed)) {
       consumed++;
     }
     if (consumed < candidate.length) {
-      return InlineCodeSuggestion(
-          editor.text, line, column, candidate.substring(consumed));
+      return InlineCodeSuggestion(editor.text, line, column, candidate.substring(consumed));
     }
   }
   // A previously written statement in the same file is a valid continuation,
   // but a definition/assignment target must never be copied automatically.
-  if (typed.length >= 3 &&
-      !RegExp(r'^(?:def|class|import|from)\b').hasMatch(typed) &&
-      !typed.contains('=')) {
+  if (typed.length >= 3 && !RegExp(r'^(?:def|class|import|from)\b').hasMatch(typed) && !typed.contains('=')) {
     for (final previous in lines.take(line).toList().reversed) {
       final statement = previous.trim();
       if (statement.startsWith(typed) &&
           statement.length > typed.length &&
           !statement.endsWith(':') &&
           !RegExp(r'(?<![=!<>])=(?!=)').hasMatch(statement)) {
-        return InlineCodeSuggestion(
-            editor.text, line, column, statement.substring(typed.length));
+        return InlineCodeSuggestion(editor.text, line, column, statement.substring(typed.length));
       }
     }
   }
@@ -206,8 +182,7 @@ class EditorDecorations extends CodeParagraphDecorator {
     if (snapshot == null) return false;
     if (snapshot == editor.text) return true;
     final line = editor.index2lineIndex(editor.selection.extentIndex);
-    return snapshot.split('\n').take(line).join('\n') ==
-        editor.text.split('\n').take(line).join('\n');
+    return snapshot.split('\n').take(line).join('\n') == editor.text.split('\n').take(line).join('\n');
   }
 
   void clearForFile() {
@@ -221,8 +196,7 @@ class EditorDecorations extends CodeParagraphDecorator {
     notifyListeners();
   }
 
-  InlineCodeSuggestion? _carryModelPrediction(
-      String source, int line, int column) {
+  InlineCodeSuggestion? _carryModelPrediction(String source, int line, int column) {
     final previous = _modelGhost;
     if (previous == null || previous.source == source) return previous;
     final consumed = column - previous.column;
@@ -239,12 +213,10 @@ class EditorDecorations extends CodeParagraphDecorator {
     final typed = previous.suffix.substring(0, consumed);
     if (typed.contains('\n')) return null;
     final rows = previous.source.split('\n');
-    final offset = rows.take(line).fold<int>(0, (n, row) => n + row.length + 1) +
-        previous.column;
+    final offset = rows.take(line).fold<int>(0, (n, row) => n + row.length + 1) + previous.column;
     // Applying the remaining preview must produce the same already validated code.
     if (previous.source.replaceRange(offset, offset, typed) != source) return null;
-    return InlineCodeSuggestion(
-        source, line, column, previous.suffix.substring(consumed));
+    return InlineCodeSuggestion(source, line, column, previous.suffix.substring(consumed));
   }
 
   void _changed({bool force = false}) {
@@ -254,18 +226,12 @@ class EditorDecorations extends CodeParagraphDecorator {
     }
     final sourceLine = editor.index2lineIndex(editor.selection.extentIndex) + 1;
     final text = editor.codeLines[editor.selection.extentIndex].text;
-    final column =
-        text.substring(0, editor.selection.extentOffset).runes.length;
+    final column = text.substring(0, editor.selection.extentOffset).runes.length;
     final nextBrackets = <List<int>>[];
     if (_diagnosticSource == editor.text && focus.hasFocus) {
       for (final pair in (analysis['brackets'] as List? ?? [])) {
-        final points = [
-          (pair['start'] as List).cast<int>(),
-          (pair['end'] as List).cast<int>()
-        ];
-        if (points.any((point) =>
-            point[0] == sourceLine &&
-            (point[1] == column || point[1] + 1 == column))) {
+        final points = [(pair['start'] as List).cast<int>(), (pair['end'] as List).cast<int>()];
+        if (points.any((point) => point[0] == sourceLine && (point[1] == column || point[1] + 1 == column))) {
           nextBrackets.addAll(points);
           break;
         }
@@ -275,19 +241,15 @@ class EditorDecorations extends CodeParagraphDecorator {
       force = true;
       activeBrackets = nextBrackets;
     }
-    final model = _modelGhost = _carryModelPrediction(
-        editor.text, sourceLine - 1, editor.selection.extentOffset);
+    final model =
+        _modelGhost = _carryModelPrediction(editor.text, sourceLine - 1, editor.selection.extentOffset);
     final modelMatches = model?.source == editor.text &&
         model?.line == sourceLine - 1 &&
         model?.column == editor.selection.extentOffset;
-    final next = focus.hasFocus &&
-            !editor.isComposing &&
-            (modelMode || _contextMatches) &&
-            _suppressed != _position
-        ? (modelMode
-            ? (modelMatches ? model : null)
-            : inlineSuggestion(editor, analysis))
-        : null;
+    final next =
+        focus.hasFocus && !editor.isComposing && (modelMode || _contextMatches) && _suppressed != _position
+            ? (modelMode ? (modelMatches ? model : null) : inlineSuggestion(editor, analysis))
+            : null;
     if (!force &&
         next?.source == ghost?.source &&
         next?.line == ghost?.line &&
@@ -322,25 +284,20 @@ class EditorDecorations extends CodeParagraphDecorator {
   }
 
   @override
-  IParagraph decorate(
-      int index, IParagraph paragraph, TextStyle style, double maxWidth) {
+  IParagraph decorate(int index, IParagraph paragraph, TextStyle style, double maxWidth) {
     final line = editor.index2lineIndex(index);
     final source = editor.codeLines[index].text;
     final issues = diagnostics
-        .where((d) =>
-            d['line'] <= line + 1 && (d['end_line'] ?? d['line']) >= line + 1)
+        .where((d) => d['line'] <= line + 1 && (d['end_line'] ?? d['line']) >= line + 1)
         .map((d) => <String, dynamic>{
               ...d,
               '_original': d,
               'column': d['line'] == line + 1 ? d['column'] : 1,
-              'end_column': (d['end_line'] ?? d['line']) == line + 1
-                  ? d['end_column']
-                  : source.runes.length + 1
+              'end_column':
+                  (d['end_line'] ?? d['line']) == line + 1 ? d['end_column'] : source.runes.length + 1
             })
         .toList()
-      ..sort((a, b) => InspectionStyle.forIssue(b)
-          .priority
-          .compareTo(InspectionStyle.forIssue(a).priority));
+      ..sort((a, b) => InspectionStyle.forIssue(b).priority.compareTo(InspectionStyle.forIssue(a).priority));
     final inline = ghost?.line == line ? ghost!.suffix : null;
     final brackets = activeBrackets
         .where((point) => point[0] == line + 1)
@@ -356,8 +313,7 @@ class EditorDecorations extends CodeParagraphDecorator {
         indentColumns: indent,
         layoutGhost: inline == null
             ? null
-            : (start) => _layoutGhost(
-                (text: inline, style: style, maxWidth: maxWidth, start: start)),
+            : (start) => _layoutGhost((text: inline, style: style, maxWidth: maxWidth, start: start)),
         onHover: onHover,
         onHoverExit: onHoverExit);
   }
@@ -383,9 +339,7 @@ class _GhostLayout {
   final _GhostLayoutKey key;
   final _lines = <TextPainter>[];
   final _tip = TextPainter(
-      text: const TextSpan(
-          text: 'Tab 以补全',
-          style: TextStyle(color: Color(0xff9398a4), fontSize: 11)),
+      text: const TextSpan(text: 'Tab 以补全', style: TextStyle(color: Color(0xff9398a4), fontSize: 11)),
       textDirection: TextDirection.ltr)
     ..layout();
   double width = 0, height = 0;
@@ -398,10 +352,7 @@ class _GhostLayout {
       final painter = TextPainter(
           text: TextSpan(text: lines[i].isEmpty ? ' ' : lines[i], style: style),
           textDirection: TextDirection.ltr)
-        ..layout(
-            maxWidth: key.maxWidth.isFinite
-                ? math.max(40, key.maxWidth - left)
-                : double.infinity);
+        ..layout(maxWidth: key.maxWidth.isFinite ? math.max(40, key.maxWidth - left) : double.infinity);
       _lines.add(painter);
       width = math.max(width, painter.width + left);
       height += painter.height;
@@ -417,10 +368,7 @@ class _GhostLayout {
     }
     final last = _lines.last;
     _tip.paint(
-        canvas,
-        offset +
-            Offset((_lines.length == 1 ? key.start : 0) + last.width + 12,
-                y - last.height + 3));
+        canvas, offset + Offset((_lines.length == 1 ? key.start : 0) + last.width + 12, y - last.height + 3));
   }
 
   void dispose() {
@@ -456,9 +404,7 @@ class _DecoratedCodeParagraph implements IParagraph {
     final preview = _layoutGhost?.call(_end.dx);
     _width = math.max(base.width, preview?.width ?? 0);
     _extraHeight = math.max(0, (preview?.height ?? 0) - base.preferredLineHeight);
-    final space = TextPainter(
-        text: TextSpan(text: ' ', style: style),
-        textDirection: TextDirection.ltr)
+    final space = TextPainter(text: TextSpan(text: ' ', style: style), textDirection: TextDirection.ltr)
       ..layout();
     _spaceWidth = space.width;
     space.dispose();
@@ -468,9 +414,7 @@ class _DecoratedCodeParagraph implements IParagraph {
           text: source.substring(range.start, range.end),
           onEnterWithRect: (_, __, rects) {
             if (rects.isNotEmpty) {
-              onHover?.call(
-                  (issue['_original'] as Map<String, dynamic>?) ?? issue,
-                  rects.first);
+              onHover?.call((issue['_original'] as Map<String, dynamic>?) ?? issue, rects.first);
             }
           },
           onExitWithRect: (_, __, ___) => onHoverExit?.call());
@@ -478,14 +422,9 @@ class _DecoratedCodeParagraph implements IParagraph {
     }
   }
   TextRange issueRange(Map issue) {
-    final start =
-        pythonColumnOffset(source, (issue['column'] as num?)?.toInt() ?? 1)
-            .clamp(0, source.length);
+    final start = pythonColumnOffset(source, (issue['column'] as num?)?.toInt() ?? 1).clamp(0, source.length);
     final end = pythonColumnOffset(
-            source,
-            (issue['end_column'] as num?)?.toInt() ??
-                (issue['column'] as num?)?.toInt() ??
-                1)
+            source, (issue['end_column'] as num?)?.toInt() ?? (issue['column'] as num?)?.toInt() ?? 1)
         .clamp(start, source.length);
     if (end > start) return TextRange(start: start, end: end);
     if (start < source.length) return TextRange(start: start, end: start + 1);
@@ -505,16 +444,14 @@ class _DecoratedCodeParagraph implements IParagraph {
   @override
   int get lineCount => base.lineCount;
   @override
-  TextPosition getPosition(Offset offset) => offset.dy >= base.height
-      ? TextPosition(offset: source.length)
-      : base.getPosition(offset);
+  TextPosition getPosition(Offset offset) =>
+      offset.dy >= base.height ? TextPosition(offset: source.length) : base.getPosition(offset);
   @override
   TextRange getWord(Offset offset) => base.getWord(offset);
   @override
   InlineSpan? getSpanForPosition(TextPosition position) {
     for (final entry in _spans.entries) {
-      if (position.offset >= entry.value.start &&
-          position.offset < entry.value.end) {
+      if (position.offset >= entry.value.start && position.offset < entry.value.end) {
         return entry.key;
       }
     }
@@ -522,11 +459,9 @@ class _DecoratedCodeParagraph implements IParagraph {
   }
 
   @override
-  TextRange getRangeForSpan(InlineSpan span) =>
-      _spans[span] ?? base.getRangeForSpan(span);
+  TextRange getRangeForSpan(InlineSpan span) => _spans[span] ?? base.getRangeForSpan(span);
   @override
-  TextRange getLineBoundary(TextPosition position) =>
-      base.getLineBoundary(position);
+  TextRange getLineBoundary(TextPosition position) => base.getLineBoundary(position);
   @override
   Offset? getOffset(TextPosition position) => base.getOffset(position);
   @override
@@ -541,25 +476,20 @@ class _DecoratedCodeParagraph implements IParagraph {
           offset + Offset(column * _spaceWidth, base.height), guide);
     }
     for (final position in bracketOffsets) {
-      for (final rect in base
-          .getRangeRects(TextRange(start: position, end: position + 1))) {
-        canvas.drawRect(rect.shift(offset).inflate(1),
-            Paint()..color = const Color(0xff3b4c69));
+      for (final rect in base.getRangeRects(TextRange(start: position, end: position + 1))) {
+        canvas.drawRect(rect.shift(offset).inflate(1), Paint()..color = const Color(0xff3b4c69));
       }
     }
     final faded = <Rect>[
-      for (final issue
-          in issues.where((d) => InspectionStyle.forIssue(d).faded))
+      for (final issue in issues.where((d) => InspectionStyle.forIssue(d).faded))
         ...base.getRangeRects(issueRange(issue)).map((r) => r.shift(offset))
     ];
     if (faded.isEmpty) {
       base.draw(canvas, offset);
     } else {
-      var visible = Path()
-        ..addRect(offset & Size(math.max(width, base.width), height));
+      var visible = Path()..addRect(offset & Size(math.max(width, base.width), height));
       for (final rect in faded) {
-        visible = Path.combine(
-            PathOperation.difference, visible, Path()..addRect(rect));
+        visible = Path.combine(PathOperation.difference, visible, Path()..addRect(rect));
       }
       canvas.save();
       canvas.clipPath(visible);
@@ -569,10 +499,7 @@ class _DecoratedCodeParagraph implements IParagraph {
         canvas.save();
         canvas.clipRect(rect);
         canvas.saveLayer(
-            rect,
-            Paint()
-              ..colorFilter =
-                  const ColorFilter.mode(Color(0xff6f737a), BlendMode.srcIn));
+            rect, Paint()..colorFilter = const ColorFilter.mode(Color(0xff6f737a), BlendMode.srcIn));
         base.draw(canvas, offset);
         canvas.restore();
         canvas.restore();
@@ -590,10 +517,8 @@ class _DecoratedCodeParagraph implements IParagraph {
             if (higher.end <= piece.start || higher.start >= piece.end)
               piece
             else ...[
-              if (higher.start > piece.start)
-                TextRange(start: piece.start, end: higher.start),
-              if (higher.end < piece.end)
-                TextRange(start: higher.end, end: piece.end)
+              if (higher.start > piece.start) TextRange(start: piece.start, end: higher.start),
+              if (higher.end < piece.end) TextRange(start: higher.end, end: piece.end)
             ]
           ]
         ];
@@ -602,17 +527,13 @@ class _DecoratedCodeParagraph implements IParagraph {
       for (final piece in pieces) {
         var rects = base.getRangeRects(piece);
         if (rects.isEmpty && piece.isCollapsed) {
-          final point =
-              base.getOffset(TextPosition(offset: piece.start)) ?? Offset.zero;
-          rects = [
-            Rect.fromLTWH(point.dx, point.dy, _spaceWidth, preferredLineHeight)
-          ];
+          final point = base.getOffset(TextPosition(offset: piece.start)) ?? Offset.zero;
+          rects = [Rect.fromLTWH(point.dx, point.dy, _spaceWidth, preferredLineHeight)];
         }
         for (final rect in rects) {
           final box = rect.shift(offset);
           canvas.save();
-          canvas.clipRect(
-              Rect.fromLTRB(box.left, box.bottom - 3.2, box.right, box.bottom));
+          canvas.clipRect(Rect.fromLTRB(box.left, box.bottom - 3.2, box.right, box.bottom));
           canvas.drawPath(
               inspectionWave(box),
               Paint()
@@ -646,43 +567,26 @@ class InspectionStripe extends StatelessWidget {
   Widget build(BuildContext context) => SizedBox(
       width: 8,
       child: AnimatedBuilder(
-          animation: Listenable.merge([
-            if (scrollController != null) scrollController!,
-            if (geometry != null) geometry!
-          ]),
-          builder: (context, _) =>
-              LayoutBuilder(builder: (context, constraints) {
+          animation: Listenable.merge(
+              [if (scrollController != null) scrollController!, if (geometry != null) geometry!]),
+          builder: (context, _) => LayoutBuilder(builder: (context, constraints) {
                 final height = constraints.maxHeight;
                 final controller = scrollController;
-                final position = controller?.hasClients == true
-                    ? controller!.positions.last
-                    : null;
-                final extent = position?.hasContentDimensions == true
-                    ? position!.maxScrollExtent
-                    : 0.0;
-                final viewport = position?.hasViewportDimension == true
-                    ? position!.viewportDimension
-                    : height;
-                final thumbHeight = (height *
-                        viewport /
-                        (viewport + extent).clamp(1, double.infinity))
+                final position = controller?.hasClients == true ? controller!.positions.last : null;
+                final extent = position?.hasContentDimensions == true ? position!.maxScrollExtent : 0.0;
+                final viewport =
+                    position?.hasViewportDimension == true ? position!.viewportDimension : height;
+                final thumbHeight = (height * viewport / (viewport + extent).clamp(1, double.infinity))
                     .clamp(math.min(24, height), height)
                     .toDouble();
-                final track =
-                    (height - thumbHeight).clamp(1, double.infinity).toDouble();
-                final top = extent <= 0
-                    ? 0.0
-                    : ((position!.pixels / extent).clamp(0, 1) * track)
-                        .toDouble();
-                void jump(double offset) =>
-                    position?.jumpTo(offset.clamp(0, extent));
+                final track = (height - thumbHeight).clamp(1, double.infinity).toDouble();
+                final top = extent <= 0 ? 0.0 : ((position!.pixels / extent).clamp(0, 1) * track).toDouble();
+                void jump(double offset) => position?.jumpTo(offset.clamp(0, extent));
                 return GestureDetector(
                     behavior: HitTestBehavior.opaque,
                     onTapUp: extent <= 0
                         ? null
-                        : (d) => jump((d.localPosition.dy - thumbHeight / 2) /
-                            track *
-                            extent),
+                        : (d) => jump((d.localPosition.dy - thumbHeight / 2) / track * extent),
                     child: ColoredBox(
                         color: PyvisColors.canvas,
                         child: Stack(children: [
@@ -695,17 +599,14 @@ class InspectionStripe extends StatelessWidget {
                                 height: thumbHeight,
                                 child: GestureDetector(
                                     behavior: HitTestBehavior.opaque,
-                                    onVerticalDragUpdate: (d) => jump(
-                                        (position?.pixels ?? 0) +
-                                            d.delta.dy / track * extent),
+                                    onVerticalDragUpdate: (d) =>
+                                        jump((position?.pixels ?? 0) + d.delta.dy / track * extent),
                                     child: DecoratedBox(
                                         decoration: BoxDecoration(
                                             color: const Color(0xff494b50),
-                                            borderRadius:
-                                                BorderRadius.circular(4))))),
+                                            borderRadius: BorderRadius.circular(4))))),
                           for (var i = 0; i < diagnostics.length; i++)
-                            if (InspectionStyle.forIssue(diagnostics[i]).stripe !=
-                                null)
+                            if (InspectionStyle.forIssue(diagnostics[i]).stripe != null)
                               Positioned(
                                   key: ValueKey('inspection-mark-$i'),
                                   left: 0,
@@ -715,8 +616,7 @@ class InspectionStripe extends StatelessWidget {
                                           (height - 6))
                                       .clamp(0, math.max(0, height - 4)),
                                   child: Tooltip(
-                                      message:
-                                          '${diagnostics[i]['message']}\n第 ${diagnostics[i]['line']} 行',
+                                      message: '${diagnostics[i]['message']}\n第 ${diagnostics[i]['line']} 行',
                                       child: GestureDetector(
                                           behavior: HitTestBehavior.opaque,
                                           onTap: () => onSelect(diagnostics[i]),
@@ -725,9 +625,7 @@ class InspectionStripe extends StatelessWidget {
                                               alignment: Alignment.center,
                                               child: Container(
                                                   height: 3,
-                                                  color: InspectionStyle.forIssue(
-                                                          diagnostics[i])
-                                                      .stripe)))))
+                                                  color: InspectionStyle.forIssue(diagnostics[i]).stripe)))))
                         ])));
               })));
 }
@@ -742,10 +640,8 @@ Rect? placeParameterHint(Rect caret, Size size, Rect viewport, {Rect? avoid}) {
       size.width > viewport.width) {
     return null;
   }
-  final left =
-      caret.left.clamp(viewport.left, viewport.right - size.width).toDouble();
-  final currentLine =
-      Rect.fromLTRB(viewport.left, caret.top, viewport.right, caret.bottom);
+  final left = caret.left.clamp(viewport.left, viewport.right - size.width).toDouble();
+  final currentLine = Rect.fromLTRB(viewport.left, caret.top, viewport.right, caret.bottom);
   final tops = [
     caret.top - size.height - 6,
     caret.bottom + 6,
@@ -783,17 +679,12 @@ class ParameterHint extends StatelessWidget {
             color: PyvisColors.raised,
             border: Border.all(color: const Color(0xff56585c)),
             borderRadius: BorderRadius.circular(5),
-            boxShadow: const [
-              BoxShadow(color: Color(0x50000000), blurRadius: 6)
-            ]),
+            boxShadow: const [BoxShadow(color: Color(0x50000000), blurRadius: 6)]),
         child: RichText(
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             text: TextSpan(
-                style: const TextStyle(
-                    fontSize: 12,
-                    fontFamily: 'JetBrains Mono',
-                    color: Color(0xffbfc0c5)),
+                style: const TextStyle(fontSize: 12, fontFamily: 'JetBrains Mono', color: Color(0xffbfc0c5)),
                 children: [
                   TextSpan(text: '${signature['name']}('),
                   for (var i = 0; i < parameters.length; i++) ...[
@@ -801,9 +692,7 @@ class ParameterHint extends StatelessWidget {
                     TextSpan(
                         text: parameters[i],
                         style: i == selected
-                            ? const TextStyle(
-                                color: PyvisColors.accent,
-                                fontWeight: FontWeight.bold)
+                            ? const TextStyle(color: PyvisColors.accent, fontWeight: FontWeight.bold)
                             : null)
                   ],
                   const TextSpan(text: ')')

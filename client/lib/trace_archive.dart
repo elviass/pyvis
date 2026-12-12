@@ -76,8 +76,7 @@ Map<String, dynamic> decodeTrace(String text) => _decodeTrace(text).$1;
     if (item is! Map ||
         item['type'] is! String ||
         (item.containsKey('ref') &&
-            (item['ref'] is! String ||
-                heapIds != null && !heapIds.contains(item['ref'])))) {
+            (item['ref'] is! String || heapIds != null && !heapIds.contains(item['ref'])))) {
       throw const FormatException('执行记录中的值无效');
     }
   }
@@ -107,9 +106,7 @@ Map<String, dynamic> decodeTrace(String text) => _decodeTrace(text).$1;
       }
     }
     for (final obj in heap.values) {
-      if (obj is! Map ||
-          obj['type'] is! String ||
-          (obj['length'] != null && obj['length'] is! int)) {
+      if (obj is! Map || obj['type'] is! String || (obj['length'] != null && obj['length'] is! int)) {
         throw const FormatException('执行记录中的对象无效');
       }
       if (obj['items'] != null) {
@@ -151,8 +148,7 @@ Map<String, dynamic> decodeTrace(String text) => _decodeTrace(text).$1;
         ['file', 'statement_type', 'outcome', 'code', 'text', 'prompt']
             .any((key) => item[key] != null && item[key] is! String) ||
         (item['branch_taken'] != null && item['branch_taken'] is! bool) ||
-        (item['output_truncated'] != null &&
-            item['output_truncated'] is! bool) ||
+        (item['output_truncated'] != null && item['output_truncated'] is! bool) ||
         item['values'] is! List) {
       throw const FormatException('执行事件无效');
     }
@@ -177,18 +173,13 @@ Map<String, dynamic> decodeTrace(String text) => _decodeTrace(text).$1;
       snapshot(item['before']);
       final operations = item['operation_seqs'];
       if (operations is! List ||
-          operations.any((seq) =>
-              seq is! int || seq < 0 || seq >= recording.events.length)) {
+          operations.any((seq) => seq is! int || seq < 0 || seq >= recording.events.length)) {
         throw const FormatException('缺少行内运算记录');
       }
       final names = item['assigned_names'];
       final body = item['body_range'];
-      if ((names != null &&
-              (names is! List || names.any((n) => n is! String))) ||
-          (body != null &&
-              (body is! List ||
-                  body.length != 2 ||
-                  body.any((n) => n is! int)))) {
+      if ((names != null && (names is! List || names.any((n) => n is! String))) ||
+          (body != null && (body is! List || body.length != 2 || body.any((n) => n is! int)))) {
         throw const FormatException('语句记录无效');
       }
     }

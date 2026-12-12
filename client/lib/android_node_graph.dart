@@ -1,3 +1,4 @@
+import 'reading_flow_trace.dart';
 import 'package:material_ui/material_ui.dart';
 import 'blueprint_service.dart';
 import 'comfy_blueprint_panel.dart';
@@ -61,6 +62,7 @@ class NodeCompilation extends ChangeNotifier {
 
 class AndroidNodeGraph extends StatelessWidget {
   final NodeCompilation compilation;
+  final ReadingTrace? trace;
   final String source, filename;
   final ValueChanged<int> onLine;
   final GraphCanvasBuilder? canvasBuilder;
@@ -68,6 +70,7 @@ class AndroidNodeGraph extends StatelessWidget {
   const AndroidNodeGraph(
       {super.key,
       required this.compilation,
+      this.trace,
       required this.source,
       required this.filename,
       required this.onLine,
@@ -96,29 +99,24 @@ class AndroidNodeGraph extends StatelessWidget {
           Padding(
               padding: const EdgeInsets.symmetric(horizontal: 10),
               child: Row(children: [
-                Expanded(
-                    child: Semantics(liveRegion: true, child: Text(message))),
+                Expanded(child: Semantics(liveRegion: true, child: Text(message))),
                 TextButton.icon(
-                    onPressed: compilation.busy
-                        ? null
-                        : () => compilation.compile(source),
+                    onPressed: compilation.busy ? null : () => compilation.compile(source),
                     icon: const Icon(Icons.build_outlined, size: 16),
                     label: Text(graph == null ? '编译节点图' : '重新编译')),
               ])),
-          if (compilation.busy)
-            const LinearProgressIndicator(semanticsLabel: '正在编译节点图'),
+          if (compilation.busy) const LinearProgressIndicator(semanticsLabel: '正在编译节点图'),
           Expanded(
               child: graph == null
-                  ? Center(
-                      child: TextButton(
-                          onPressed: compilation.close,
-                          child: const Text('返回代码概览')))
+                  ? Center(child: TextButton(onPressed: compilation.close, child: const Text('返回代码概览')))
                   : ComfyBlueprintPanel(
                       source: compilation.source!,
                       filename: filename,
                       compiledGraph: graph,
                       startAtLine: compilation.requestedLine != null,
-                      activeLine: compilation.requestedLine,
+                      trace: stale ? null : trace,
+                      activeLine:
+                          stale ? compilation.requestedLine : trace?.line ?? compilation.requestedLine,
                       closeNodes: compilation.close,
                       layoutPositions: positions,
                       canvasBuilder: canvasBuilder,

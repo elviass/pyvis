@@ -148,15 +148,12 @@ def symbols_for(tree):
                     symbols.append(item)
             def visit_Assign(self, node):
                 kind = infer(node.value)
-                for target in node.targets:
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                for target in targets:
                     if isinstance(target, ast.Name) and kind:
                         types[target.id] = kind
                 self.generic_visit(node)
-            def visit_AnnAssign(self, node):
-                kind = infer(node.value)
-                if isinstance(node.target, ast.Name) and kind:
-                    types[node.target.id] = kind
-                self.generic_visit(node)
+            visit_AnnAssign = visit_Assign
             def visit_Import(self, node):
                 for alias in node.names:
                     name = alias.asname or alias.name.split('.')[0]
@@ -326,37 +323,38 @@ def main():
             if not isinstance(request, dict):
                 raise ValueError('请求必须是 JSON 对象')
             request_id = request.get('id')
-            if request.get('action') == 'format':
+            action = request.get('action')
+            if action == 'format':
                 from .editor_tools import format_source
                 result = dict(source=format_source(request['source'], request['filename'], request.get('imports', False), request.get('selection')))
-            elif request.get('action') == 'rename':
+            elif action == 'rename':
                 from .semantic_analysis import rename_variable
                 result = rename_variable(request['source'], request['filename'], request['line'],
                                          request['column'], request.get('candidate'))
-            elif request.get('action') in ('definition', 'documentation'):
+            elif action in ('definition', 'documentation'):
                 from .semantic_analysis import symbol_info
                 result = symbol_info(request.get('source', ''), request['filename'], request['line'],
-                                     request['column'], request.get('project'), request['action'], request.get('candidate'))
-            elif request.get('action') == 'complete':
+                                     request['column'], request.get('project'), action, request.get('candidate'))
+            elif action == 'complete':
                 from .semantic_analysis import complete
                 result = complete(request.get('source', ''), request.get('filename', '<editor>.py'),
                                   request['line'], request['column'], request.get('project'))
-            elif request.get('action') == 'validate_inline':
+            elif action == 'validate_inline':
                 from .inline_validation import validate_inline
                 result = validate_inline(request['source'], request['line'], request['column'], request['prediction'])
-            elif request.get('action') == 'check':
+            elif action == 'check':
                 result = check_sources(request['sources'], request.get('entry'), request.get('project'), request.get('source_errors'))
-            elif request.get('action') == 'check_project':
+            elif action == 'check_project':
                 result = check_sources(request['sources'], project=request['project'],
                                        source_errors=request.get('source_errors'), discover_imports=True)
-            elif request.get('action') == 'decode_source':
+            elif action == 'decode_source':
                 from .source_encoding import decode_source
                 source, encoding = decode_source(base64.b64decode(request['data']))
                 result = dict(source=source, encoding=encoding)
-            elif request.get('action') == 'convert_source':
+            elif action == 'convert_source':
                 from .source_encoding import convert_source
                 result = dict(source=convert_source(request['source'], request['encoding']))
-            elif request.get('action') == 'encode_source':
+            elif action == 'encode_source':
                 from .source_encoding import encode_source
                 data = encode_source(request['source'], request['encoding'])
                 result = dict(data=base64.b64encode(data).decode('ascii'))

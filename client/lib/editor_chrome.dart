@@ -3,8 +3,7 @@ import 'dart:math' as math;
 import 'ide_chrome.dart';
 import 'pyvis_theme.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/foundation.dart'
-    show ValueListenable, defaultTargetPlatform;
+import 'package:flutter/foundation.dart' show ValueListenable, defaultTargetPlatform;
 import 'package:re_editor/re_editor.dart';
 import 'inspection_style.dart';
 import 'package:re_highlight/re_highlight.dart';
@@ -27,9 +26,7 @@ class InspectionBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final errors = diagnostics.where((d) => d['severity'] == 'error').length;
-    final warnings = diagnostics
-        .where((d) => d['severity'] != 'error' && d['severity'] != 'typo')
-        .length;
+    final warnings = diagnostics.where((d) => d['severity'] != 'error' && d['severity'] != 'typo').length;
     final typos = diagnostics.where((d) => d['severity'] == 'typo').length;
     final description = busy
         ? '正在检查…'
@@ -38,8 +35,7 @@ class InspectionBadge extends StatelessWidget {
             : diagnostics.isEmpty
                 ? '未发现问题'
                 : '$errors 个错误，$warnings 个警告${typos > 0 ? '，$typos 处拼写' : ''}';
-    Widget count(IconData icon, Color color, int value) =>
-        Row(mainAxisSize: MainAxisSize.min, children: [
+    Widget count(IconData icon, Color color, int value) => Row(mainAxisSize: MainAxisSize.min, children: [
           Icon(icon, size: 14, color: color),
           const SizedBox(width: 3),
           Text('$value', style: const TextStyle(fontSize: 11))
@@ -53,8 +49,7 @@ class InspectionBadge extends StatelessWidget {
               child: InkWell(
                   onTap: onOpen,
                   child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 7, vertical: 5),
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
                       child: Semantics(
                           label: description,
                           child: Row(mainAxisSize: MainAxisSize.min, children: [
@@ -62,28 +57,19 @@ class InspectionBadge extends StatelessWidget {
                               const SizedBox(
                                   width: 12,
                                   height: 12,
-                                  child: CircularProgressIndicator(
-                                      value: .65, strokeWidth: 1.5))
+                                  child: CircularProgressIndicator(value: .65, strokeWidth: 1.5))
                             else if (failure != null)
-                              const Icon(Icons.error_outline,
-                                  size: 15, color: Color(0xffdb5c5c))
+                              const Icon(Icons.error_outline, size: 15, color: Color(0xffdb5c5c))
                             else if (diagnostics.isEmpty)
-                              const Icon(Icons.check,
-                                  size: 17, color: Color(0xff57965c))
+                              const Icon(Icons.check, size: 17, color: Color(0xff57965c))
                             else ...[
-                              if (errors > 0)
-                                count(Icons.error_outline,
-                                    const Color(0xffdb5c5c), errors),
-                              if (errors > 0 && warnings > 0)
-                                const SizedBox(width: 7),
+                              if (errors > 0) count(Icons.error_outline, const Color(0xffdb5c5c), errors),
+                              if (errors > 0 && warnings > 0) const SizedBox(width: 7),
                               if (warnings > 0)
-                                count(Icons.warning_amber_rounded,
-                                    InspectionStyle.warning.color, warnings),
+                                count(Icons.warning_amber_rounded, InspectionStyle.warning.color, warnings),
                               if (typos > 0) ...[
-                                if (errors + warnings > 0)
-                                  const SizedBox(width: 7),
-                                count(Icons.spellcheck,
-                                    InspectionStyle.typo.color, typos),
+                                if (errors + warnings > 0) const SizedBox(width: 7),
+                                count(Icons.spellcheck, InspectionStyle.typo.color, typos),
                               ],
                             ],
                           ]))))),
@@ -93,17 +79,13 @@ class InspectionBadge extends StatelessWidget {
                 child: InkWell(
                     onTap: onPrevious,
                     child: const SizedBox(
-                        width: 20,
-                        height: 25,
-                        child: Icon(Icons.keyboard_arrow_up, size: 16)))),
+                        width: 20, height: 25, child: Icon(Icons.keyboard_arrow_up, size: 16)))),
             Tooltip(
                 message: Platform.isAndroid ? '下一个问题' : '下一个问题 · F2',
                 child: InkWell(
                     onTap: onNext,
                     child: const SizedBox(
-                        width: 20,
-                        height: 25,
-                        child: Icon(Icons.keyboard_arrow_down, size: 16)))),
+                        width: 20, height: 25, child: Icon(Icons.keyboard_arrow_down, size: 16)))),
           ],
         ]));
   }
@@ -118,8 +100,7 @@ class MiniMapRun {
 List<MiniMapRun> pythonMiniMapRuns(String source) {
   final syntax = Highlight()..registerLanguage('python', python.langPython);
   final result = syntax.highlight(code: source, language: 'python');
-  final renderer = TextSpanRenderer(
-      const TextStyle(color: PyvisColors.text), pythonTokenTheme);
+  final renderer = TextSpanRenderer(const TextStyle(color: PyvisColors.text), pythonTokenTheme);
   result.render(renderer);
   final runs = <MiniMapRun>[];
   var line = 0, column = 0;
@@ -132,8 +113,7 @@ List<MiniMapRun> pythonMiniMapRuns(String source) {
         column = 0;
       }
       for (final word in RegExp(r'\S+').allMatches(pieces[i])) {
-        runs.add(
-            MiniMapRun(line, column + word.start, column + word.end, color));
+        runs.add(MiniMapRun(line, column + word.start, column + word.end, color));
       }
       column += pieces[i].length;
     }
@@ -178,42 +158,27 @@ class _EditorMiniMapState extends State<EditorMiniMap> {
             final visible = (widget.paragraphs()?.value?.paragraphs ?? [])
                 .where((p) => p.index < editor.codeLines.length)
                 .toList();
-            final first = visible.isEmpty
-                ? 0
-                : editor.index2lineIndex(visible.first.index);
-            final last = visible.isEmpty
-                ? 0
-                : editor.index2lineIndex(visible.last.index);
+            final first = visible.isEmpty ? 0 : editor.index2lineIndex(visible.first.index);
+            final last = visible.isEmpty ? 0 : editor.index2lineIndex(visible.last.index);
             const lineHeight = 2.0;
-            final overflow = (count * lineHeight - constraints.maxHeight)
-                .clamp(0, double.infinity);
-            final mapOffset = (overflow *
-                    (first / (count - (last - first + 1)).clamp(1, count))
-                        .clamp(0, 1))
-                .toDouble();
+            final overflow = (count * lineHeight - constraints.maxHeight).clamp(0, double.infinity);
+            final mapOffset =
+                (overflow * (first / (count - (last - first + 1)).clamp(1, count)).clamp(0, 1)).toDouble();
             int sourceLine(double y, double offset) =>
                 ((y + offset) / lineHeight).floor().clamp(0, count - 1);
             return MouseRegion(
                 cursor: SystemMouseCursors.click,
                 child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
-                    onTapUp: (d) => widget.onSelectLine(
-                        sourceLine(d.localPosition.dy, mapOffset)),
+                    onTapUp: (d) => widget.onSelectLine(sourceLine(d.localPosition.dy, mapOffset)),
                     onPanStart: (d) {
                       dragOffset = mapOffset;
-                      widget.onSelectLine(
-                          sourceLine(d.localPosition.dy, dragOffset));
+                      widget.onSelectLine(sourceLine(d.localPosition.dy, dragOffset));
                     },
-                    onPanUpdate: (d) => widget.onSelectLine(
-                        sourceLine(d.localPosition.dy, dragOffset)),
+                    onPanUpdate: (d) => widget.onSelectLine(sourceLine(d.localPosition.dy, dragOffset)),
                     child: CustomPaint(
-                        painter: _MiniMapPainter(
-                            runs,
-                            mapOffset,
-                            first,
-                            last,
-                            editor
-                                .index2lineIndex(editor.selection.extentIndex)),
+                        painter: _MiniMapPainter(runs, mapOffset, first, last,
+                            editor.index2lineIndex(editor.selection.extentIndex)),
                         size: Size.infinite)));
           }));
 }
@@ -226,22 +191,18 @@ class _MiniMapPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     canvas.drawRect(Offset.zero & size, Paint()..color = PyvisColors.canvas);
-    canvas.drawLine(Offset.zero, Offset(0, size.height),
-        Paint()..color = const Color(0xff34353a));
+    canvas.drawLine(Offset.zero, Offset(0, size.height), Paint()..color = const Color(0xff34353a));
     canvas.save();
     canvas.clipRect(Offset.zero & size);
-    canvas.drawRect(
-        Rect.fromLTRB(
-            1, first * 2 - offset, size.width, (last + 1) * 2 - offset),
+    canvas.drawRect(Rect.fromLTRB(1, first * 2 - offset, size.width, (last + 1) * 2 - offset),
         Paint()..color = const Color(0x08ffffff));
-    canvas.drawRect(Rect.fromLTWH(1, current * 2 - offset, size.width - 1, 2),
-        Paint()..color = const Color(0xff293d68));
+    canvas.drawRect(
+        Rect.fromLTWH(1, current * 2 - offset, size.width - 1, 2), Paint()..color = const Color(0xff293d68));
     for (final run in runs) {
       final y = run.line * 2 - offset;
       if (y < -2 || y > size.height) continue;
       canvas.drawRect(
-          Rect.fromLTWH(5 + run.start * .8, y,
-              ((run.end - run.start) * .8).clamp(.8, double.infinity), 1),
+          Rect.fromLTWH(5 + run.start * .8, y, ((run.end - run.start) * .8).clamp(.8, double.infinity), 1),
           Paint()..color = run.color.withValues(alpha: .8));
     }
     canvas.restore();
@@ -260,8 +221,7 @@ class EditorMenuEntry {
   final String id, title, shortcut;
   final VoidCallback action;
   final bool enabled;
-  const EditorMenuEntry(this.id, this.title, this.action,
-      {this.shortcut = '', this.enabled = true});
+  const EditorMenuEntry(this.id, this.title, this.action, {this.shortcut = '', this.enabled = true});
 }
 
 class EditorContextMenuController implements SelectionToolbarController {
@@ -283,12 +243,10 @@ class EditorContextMenuController implements SelectionToolbarController {
           },
           menuChildren: [
             for (final entry in entries()) ...[
-              if (const {'definition', 'renameVariable', 'format', 'inspect'}
-                  .contains(entry.id))
+              if (const {'definition', 'renameVariable', 'format', 'inspect'}.contains(entry.id))
                 const Divider(),
               if (entry.id == 'renameVariable')
-                SubmenuButton(
-                    menuChildren: [_button(entry)], child: const Text('重构'))
+                SubmenuButton(menuChildren: [_button(entry)], child: const Text('重构'))
               else
                 _button(entry)
             ]
@@ -299,8 +257,7 @@ class EditorContextMenuController implements SelectionToolbarController {
       onPressed: entry.enabled ? entry.action : null,
       trailingIcon: Platform.isAndroid || entry.shortcut.isEmpty
           ? null
-          : Text(entry.shortcut,
-              style: const TextStyle(fontSize: 11, color: PyvisColors.muted)),
+          : Text(entry.shortcut, style: const TextStyle(fontSize: 11, color: PyvisColors.muted)),
       child: Text(entry.title));
 
   EditorContextMenuController(this.entries, this.onShow);
@@ -322,10 +279,7 @@ class EditorContextMenuController implements SelectionToolbarController {
             valueListenable: visibility,
             builder: (context, visible, _) => visible
                 ? _AndroidSelectionMenu(
-                    entries: entries(),
-                    anchors: anchors,
-                    overlay: overlay,
-                    dismiss: () => hide(context))
+                    entries: entries(), anchors: anchors, overlay: overlay, dismiss: () => hide(context))
                 : const SizedBox.shrink());
       });
       overlay.insert(_mobileMenu!);
@@ -371,8 +325,7 @@ class _AndroidSelectionMenuState extends State<_AndroidSelectionMenu> {
 
   Widget button(EditorMenuEntry entry, {bool list = false}) {
     return TextButton(
-        style:
-            list ? TextButton.styleFrom(alignment: Alignment.centerLeft) : null,
+        style: list ? TextButton.styleFrom(alignment: Alignment.centerLeft) : null,
         onPressed: entry.enabled
             ? () {
                 widget.dismiss();
@@ -397,15 +350,13 @@ class _AndroidSelectionMenuState extends State<_AndroidSelectionMenu> {
       return const SizedBox.shrink();
     }
     final top = box.globalToLocal(widget.anchors.primaryAnchor);
-    final bottom = box.globalToLocal(
-        widget.anchors.secondaryAnchor ?? widget.anchors.primaryAnchor);
+    final bottom = box.globalToLocal(widget.anchors.secondaryAnchor ?? widget.anchors.primaryAnchor);
     final quick = widget.entries.where((entry) => quickIds.contains(entry.id));
     final other = widget.entries.where((entry) => !quickIds.contains(entry.id));
     return CodeEditorTapRegion(
         onTapOutside: (_) => widget.dismiss(),
         child: CustomSingleChildLayout(
-            delegate:
-                _AndroidSelectionMenuLayout(viewport, top, bottom, expanded),
+            delegate: _AndroidSelectionMenuLayout(viewport, top, bottom, expanded),
             child: Material(
                 key: const ValueKey('android-selection-menu'),
                 color: PyvisColors.raised,
@@ -417,37 +368,28 @@ class _AndroidSelectionMenuState extends State<_AndroidSelectionMenu> {
                         ? SizedBox(
                             width: 230,
                             child: SingleChildScrollView(
-                                child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.stretch,
-                                    children: [
-                                  TextButton.icon(
-                                      onPressed: () =>
-                                          setState(() => expanded = false),
-                                      icon: const Icon(Icons.arrow_back,
-                                          size: 16),
-                                      label: const Text('返回')),
-                                  for (final entry in other)
-                                    button(entry, list: true),
-                                ])))
+                                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                              TextButton.icon(
+                                  onPressed: () => setState(() => expanded = false),
+                                  icon: const Icon(Icons.arrow_back, size: 16),
+                                  label: const Text('返回')),
+                              for (final entry in other) button(entry, list: true),
+                            ])))
                         : SingleChildScrollView(
                             scrollDirection: Axis.horizontal,
-                            child:
-                                Row(mainAxisSize: MainAxisSize.min, children: [
+                            child: Row(mainAxisSize: MainAxisSize.min, children: [
                               for (final entry in quick) button(entry),
                               if (other.isNotEmpty)
                                 IconButton(
                                     tooltip: '更多编辑操作',
-                                    onPressed: () =>
-                                        setState(() => expanded = true),
+                                    onPressed: () => setState(() => expanded = true),
                                     icon: const Icon(Icons.more_horiz)),
                             ]))))));
   }
 }
 
 class _AndroidSelectionMenuLayout extends SingleChildLayoutDelegate {
-  const _AndroidSelectionMenuLayout(
-      this.viewport, this.start, this.end, this.expanded);
+  const _AndroidSelectionMenuLayout(this.viewport, this.start, this.end, this.expanded);
 
   final Rect viewport;
   final Offset start, end;
@@ -470,13 +412,10 @@ class _AndroidSelectionMenuLayout extends SingleChildLayoutDelegate {
   @override
   Offset getPositionForChild(Size size, Size childSize) {
     final useAbove = above - viewport.top >= childSize.height ||
-        (viewport.bottom - below < childSize.height &&
-            above - viewport.top >= viewport.bottom - below);
+        (viewport.bottom - below < childSize.height && above - viewport.top >= viewport.bottom - below);
     final anchor = useAbove ? start : end;
     final y = useAbove ? above - childSize.height : below;
-    return Offset(
-        (anchor.dx - childSize.width / 2)
-            .clamp(viewport.left, viewport.right - childSize.width),
+    return Offset((anchor.dx - childSize.width / 2).clamp(viewport.left, viewport.right - childSize.width),
         y.clamp(viewport.top, viewport.bottom - childSize.height));
   }
 
@@ -492,11 +431,7 @@ class EditorProblemsPane extends StatefulWidget {
   final List<Map<String, dynamic>> diagnostics;
   final String? failure;
   final ValueChanged<Map<String, dynamic>> onSelect;
-  const EditorProblemsPane(
-      {super.key,
-      required this.diagnostics,
-      this.failure,
-      required this.onSelect});
+  const EditorProblemsPane({super.key, required this.diagnostics, this.failure, required this.onSelect});
   @override
   State<EditorProblemsPane> createState() => _EditorProblemsPaneState();
 }
@@ -515,12 +450,9 @@ class _EditorProblemsPaneState extends State<EditorProblemsPane> {
                     ? d['severity'] == 'typo'
                     : d['severity'] != 'error' && d['severity'] != 'typo'))
         .toList();
-    final chosen =
-        selected >= 0 && selected < issues.length ? issues[selected] : null;
-    final errors =
-        widget.diagnostics.where((d) => d['severity'] == 'error').length;
-    final typos =
-        widget.diagnostics.where((d) => d['severity'] == 'typo').length;
+    final chosen = selected >= 0 && selected < issues.length ? issues[selected] : null;
+    final errors = widget.diagnostics.where((d) => d['severity'] == 'error').length;
+    final typos = widget.diagnostics.where((d) => d['severity'] == 'typo').length;
     final warnings = widget.diagnostics.length - errors - typos;
     final list = ListView.builder(
         itemCount: issues.length,
@@ -530,9 +462,7 @@ class _EditorProblemsPaneState extends State<EditorProblemsPane> {
           return Tooltip(
               message: '${d['file']}:${d['line']}:${d['column']}',
               child: Material(
-                  color: selected == index
-                      ? const Color(0xff2d4b70)
-                      : Colors.transparent,
+                  color: selected == index ? const Color(0xff2d4b70) : Colors.transparent,
                   child: InkWell(
                       onTap: () {
                         setState(() => selected = index);
@@ -558,27 +488,21 @@ class _EditorProblemsPaneState extends State<EditorProblemsPane> {
                             const SizedBox(width: 8),
                             Text(
                                 '${d['file'].toString().split(RegExp(r'[/\\]')).last}:${d['line']}:${d['column']}',
-                                style: const TextStyle(
-                                    fontSize: 11, color: PyvisColors.muted)),
+                                style: const TextStyle(fontSize: 11, color: PyvisColors.muted)),
                           ])))));
         });
     return Material(
         color: PyvisColors.canvas,
-        child:
-            Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Container(
               height: 34,
               padding: const EdgeInsets.only(left: 13, right: 6),
-              decoration: const BoxDecoration(
-                  border: Border(bottom: BorderSide(color: Color(0xff393b40)))),
+              decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: Color(0xff393b40)))),
               child: Row(children: [
-                const Text('当前文件',
-                    style: TextStyle(fontSize: 12, color: PyvisColors.accent)),
+                const Text('当前文件', style: TextStyle(fontSize: 12, color: PyvisColors.accent)),
                 const SizedBox(width: 18),
-                Text(
-                    '$errors 个错误 · $warnings 个警告${typos > 0 ? ' · $typos 处拼写' : ''}',
-                    style: const TextStyle(
-                        fontSize: 11, color: PyvisColors.muted)),
+                Text('$errors 个错误 · $warnings 个警告${typos > 0 ? ' · $typos 处拼写' : ''}',
+                    style: const TextStyle(fontSize: 11, color: PyvisColors.muted)),
                 const Spacer(),
                 PopupMenuButton<String>(
                     tooltip: '筛选问题',
@@ -599,45 +523,31 @@ class _EditorProblemsPaneState extends State<EditorProblemsPane> {
             Padding(
                 padding: const EdgeInsets.all(10),
                 child: Text('部分检查未完成：${widget.failure}',
-                    style: const TextStyle(
-                        fontSize: 12, color: Color(0xffdb5c5c)))),
+                    style: const TextStyle(fontSize: 12, color: Color(0xffdb5c5c)))),
           Expanded(
               child: issues.isEmpty
                   ? Center(
                       child: Text(widget.failure == null ? '未发现问题' : '检查尚未完成',
-                          style: const TextStyle(
-                              fontSize: 12, color: PyvisColors.muted)))
+                          style: const TextStyle(fontSize: 12, color: PyvisColors.muted)))
                   : LayoutBuilder(
-                      builder: (ctx, constraints) => Row(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                Expanded(child: list),
-                                if (chosen != null &&
-                                    constraints.maxWidth > 650) ...[
-                                  const VerticalDivider(
-                                      width: 1, color: Color(0xff393b40)),
-                                  SizedBox(
-                                      width: 280,
-                                      child: SingleChildScrollView(
-                                          padding: const EdgeInsets.all(12),
-                                          child: Column(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.start,
-                                              children: [
-                                                SelectableText(
-                                                    '${chosen['hint']}',
-                                                    style: const TextStyle(
-                                                        fontSize: 12,
-                                                        height: 1.5)),
-                                                const SizedBox(height: 12),
-                                                Text('${chosen['code']}',
-                                                    style: const TextStyle(
-                                                        fontSize: 11,
-                                                        color:
-                                                            PyvisColors.muted)),
-                                              ]))),
-                                ],
-                              ]))),
+                      builder: (ctx, constraints) =>
+                          Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                            Expanded(child: list),
+                            if (chosen != null && constraints.maxWidth > 650) ...[
+                              const VerticalDivider(width: 1, color: Color(0xff393b40)),
+                              SizedBox(
+                                  width: 280,
+                                  child: SingleChildScrollView(
+                                      padding: const EdgeInsets.all(12),
+                                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                        SelectableText('${chosen['hint']}',
+                                            style: const TextStyle(fontSize: 12, height: 1.5)),
+                                        const SizedBox(height: 12),
+                                        Text('${chosen['code']}',
+                                            style: const TextStyle(fontSize: 11, color: PyvisColors.muted)),
+                                      ]))),
+                            ],
+                          ]))),
         ]));
   }
 }
@@ -646,27 +556,23 @@ class _EditorProblemsPaneState extends State<EditorProblemsPane> {
 class EditorGoToLineDialog extends StatefulWidget {
   final String initial;
   final int lineCount;
-  const EditorGoToLineDialog(
-      {super.key, required this.initial, required this.lineCount});
+  const EditorGoToLineDialog({super.key, required this.initial, required this.lineCount});
   @override
   State<EditorGoToLineDialog> createState() => _EditorGoToLineDialogState();
 }
 
 class _EditorGoToLineDialogState extends State<EditorGoToLineDialog> {
-  late final TextEditingController field =
-      TextEditingController(text: widget.initial);
+  late final TextEditingController field = TextEditingController(text: widget.initial);
   String? error;
   bool closing = false;
   @override
   void initState() {
     super.initState();
-    field.selection =
-        TextSelection(baseOffset: 0, extentOffset: field.text.length);
+    field.selection = TextSelection(baseOffset: 0, extentOffset: field.text.length);
   }
 
   void submit(String value) {
-    final match =
-        RegExp(r'^([1-9][0-9]*)(?::([1-9][0-9]*))?$').firstMatch(value.trim());
+    final match = RegExp(r'^([1-9][0-9]*)(?::([1-9][0-9]*))?$').firstMatch(value.trim());
     final line = int.tryParse(match?.group(1) ?? '');
     if (line == null ||
         line > widget.lineCount ||
@@ -699,9 +605,7 @@ class _EditorGoToLineDialogState extends State<EditorGoToLineDialog> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    const Text('转到行:列',
-                        style: TextStyle(
-                            fontSize: 14, fontWeight: FontWeight.w600)),
+                    const Text('转到行:列', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
                     const SizedBox(height: 12),
                     TextField(
                         controller: field,
@@ -710,16 +614,12 @@ class _EditorGoToLineDialogState extends State<EditorGoToLineDialog> {
                         onChanged: (_) {
                           if (error != null) setState(() => error = null);
                         },
-                        decoration: InputDecoration(
-                            hintText: '行:列', errorText: error, isDense: true)),
+                        decoration: InputDecoration(hintText: '行:列', errorText: error, isDense: true)),
                     const SizedBox(height: 12),
                     Row(mainAxisAlignment: MainAxisAlignment.end, children: [
-                      TextButton(
-                          onPressed: () => close(), child: const Text('取消')),
+                      TextButton(onPressed: () => close(), child: const Text('取消')),
                       const SizedBox(width: 6),
-                      FilledButton(
-                          onPressed: () => submit(field.text),
-                          child: const Text('转到'))
+                      FilledButton(onPressed: () => submit(field.text), child: const Text('转到'))
                     ])
                   ]))));
 }
@@ -737,11 +637,7 @@ class RenameVariableDialog extends StatefulWidget {
   final int count;
   final Future<Map<String, dynamic>> Function(String) submit;
   const RenameVariableDialog(
-      {super.key,
-      required this.name,
-      required this.file,
-      required this.count,
-      required this.submit});
+      {super.key, required this.name, required this.file, required this.count, required this.submit});
   @override
   State<RenameVariableDialog> createState() => _RenameVariableDialogState();
 }
@@ -750,8 +646,7 @@ class _RenameVariableDialogState extends State<RenameVariableDialog> {
   late String draft = widget.name;
   String? error;
   bool busy = false;
-  bool get canSubmit =>
-      !busy && draft.trim().isNotEmpty && draft != widget.name;
+  bool get canSubmit => !busy && draft.trim().isNotEmpty && draft != widget.name;
 
   Future<void> submit() async {
     if (!canSubmit) return;
@@ -785,59 +680,44 @@ class _RenameVariableDialogState extends State<RenameVariableDialog> {
                 Padding(
                     padding: const EdgeInsets.fromLTRB(18, 15, 18, 12),
                     child: Row(children: [
-                      const Icon(Icons.drive_file_rename_outline,
-                          size: 17, color: PyvisColors.accent),
+                      const Icon(Icons.drive_file_rename_outline, size: 17, color: PyvisColors.accent),
                       const SizedBox(width: 9),
-                      const Text('重命名变量',
-                          style: TextStyle(
-                              fontSize: 15, fontWeight: FontWeight.w600)),
+                      const Text('重命名变量', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
                     ])),
                 const Divider(),
                 Padding(
                     padding: const EdgeInsets.fromLTRB(18, 14, 18, 16),
-                    child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text('${widget.file}  ·  共 ${widget.count} 处',
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                  fontSize: 12, color: PyvisColors.muted)),
-                          const SizedBox(height: 14),
-                          const Text('新名称'),
-                          const SizedBox(height: 6),
-                          TextFormField(
-                              initialValue: widget.name,
-                              autofocus: true,
-                              selectAllOnFocus: true,
-                              readOnly: busy,
-                              style: const TextStyle(
-                                  fontFamily: 'JetBrains Mono', fontSize: 13),
-                              decoration: InputDecoration(
-                                  isDense: true,
-                                  errorText: error,
-                                  errorMaxLines: 3,
-                                  contentPadding: const EdgeInsets.symmetric(
-                                      horizontal: 10, vertical: 9)),
-                              onChanged: (value) => setState(() {
-                                    draft = value;
-                                    error = null;
-                                  }),
-                              onFieldSubmitted: (_) => submit()),
-                        ])),
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text('${widget.file}  ·  共 ${widget.count} 处',
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12, color: PyvisColors.muted)),
+                      const SizedBox(height: 14),
+                      const Text('新名称'),
+                      const SizedBox(height: 6),
+                      TextFormField(
+                          initialValue: widget.name,
+                          autofocus: true,
+                          selectAllOnFocus: true,
+                          readOnly: busy,
+                          style: const TextStyle(fontFamily: 'JetBrains Mono', fontSize: 13),
+                          decoration: InputDecoration(
+                              isDense: true,
+                              errorText: error,
+                              errorMaxLines: 3,
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9)),
+                          onChanged: (value) => setState(() {
+                                draft = value;
+                                error = null;
+                              }),
+                          onFieldSubmitted: (_) => submit()),
+                    ])),
                 const Divider(),
                 Padding(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 16, vertical: 10),
-                    child: Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
-                        children: [
-                          OutlinedButton(
-                              onPressed: () => Navigator.pop(context),
-                              child: const Text('取消')),
-                          const SizedBox(width: 8),
-                          FilledButton(
-                              onPressed: canSubmit ? submit : null,
-                              child: Text(busy ? '处理中…' : '重命名')),
-                        ]))
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                    child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                      OutlinedButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+                      const SizedBox(width: 8),
+                      FilledButton(onPressed: canSubmit ? submit : null, child: Text(busy ? '处理中…' : '重命名')),
+                    ]))
               ]))));
 }

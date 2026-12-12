@@ -1,4 +1,5 @@
 import 'welcome_workspace.dart';
+import 'settings_path.dart';
 import 'about_pyvis.dart';
 import 'empty_editor.dart';
 import 'learning_ai.dart';
@@ -18,7 +19,7 @@ import 'package:re_highlight/languages/python.dart';
 import 'python_syntax.dart';
 import 'runtime_adapter.dart';
 import 'line_theater.dart';
-import 'learning_scene.dart' show SceneValue;
+import 'learning_scene.dart' show SceneValue, stepSummary, learningScene, LearningScene;
 import 'runtime_value_view.dart';
 import 'execution_flow.dart';
 import 'execution_output.dart';
@@ -40,6 +41,8 @@ import 'quick_documentation.dart';
 import 'editor_document.dart';
 import 'python_source_file.dart';
 import 'editor_settings.dart';
+import 'creation_dialog.dart';
+import 'python_hint.dart';
 import 'session_log.dart';
 import 'inspection_style.dart';
 import 'local_completion.dart';
@@ -52,8 +55,7 @@ void main() {
   unawaited(log.initialize());
   unawaited(binding.waitUntilFirstFrameRasterized.then((_) {
     log.record('flutter_first_frame');
-    log.detail('flutter_first_frame_timing',
-        {'duration_ms': startup.elapsedMilliseconds});
+    log.detail('flutter_first_frame_timing', {'duration_ms': startup.elapsedMilliseconds});
     unawaited(log.flush());
   }));
   runApp(const PyvisApp(startOnWelcome: true));
@@ -113,23 +115,49 @@ class EditorPage extends StatefulWidget {
   State<EditorPage> createState() => _EditorPageState();
 }
 
+/// Each analysis worker runs one request at a time. A burst of edits during
+/// a request triggers one follow-up, with the editor state read afresh.
+class _EditorTask {
+  Timer? timer;
+  int generation = 0;
+  bool _busy = false, _again = false;
+
+  int invalidate() {
+    timer?.cancel();
+    return ++generation;
+  }
+
+  Future<void> run(Future<void> Function() work, VoidCallback retry) async {
+    if (_busy) {
+      _again = true;
+      return;
+    }
+    _busy = true;
+    try {
+      await work();
+    } finally {
+      _busy = false;
+      if (_again) {
+        _again = false;
+        retry();
+      }
+    }
+  }
+}
+
 class _EditorPageState extends State<EditorPage> {
   late bool welcome;
   final recentProjects = <String>[];
   final recentFiles = <String>[];
   File? androidRecentFile;
 
-  File? get recentFile {
-    if (Platform.isAndroid) return androidRecentFile;
-    final dir = EditorPreferences.file?.parent;
-    return dir == null ? null : File(p.join(dir.path, 'recent-projects.json'));
-  }
+  File? get recentFile => Platform.isAndroid ? androidRecentFile : settingsPath('recent-projects.json');
 
   Future<void> loadRecentProjects() async {
     try {
       if (Platform.isAndroid) {
-        final path = await const MethodChannel('dev.pyvis/workspace')
-            .invokeMethod<String>('recentProjectsPath');
+        final path =
+            await const MethodChannel('dev.pyvis/workspace').invokeMethod<String>('recentProjectsPath');
         if (!mounted || path == null) return;
         androidRecentFile = File(path);
       }
@@ -137,8 +165,7 @@ class _EditorPageState extends State<EditorPage> {
       if (file == null) return;
       final hasNewProjects = recentProjects.isNotEmpty;
       if (file.existsSync()) {
-        final stored =
-            (jsonDecode(file.readAsStringSync()) as List).whereType<String>();
+        final stored = (jsonDecode(file.readAsStringSync()) as List).whereType<String>();
         final merged = {...recentProjects, ...stored}.take(15).toList();
         recentProjects
           ..clear()
@@ -169,10 +196,8 @@ class _EditorPageState extends State<EditorPage> {
 
   late CodeLineEditingController editor;
   late final RuntimeAdapter runtime;
-  late final sessionLog = Platform.environment['FLUTTER_TEST'] == 'true'
-      ? SessionLog(persistent: false)
-      : SessionLog.instance;
-  bool deepLogging = false;
+  late final sessionLog =
+      Platform.environment['FLUTTER_TEST'] == 'true' ? SessionLog(persistent: false) : SessionLog.instance;
   late CodeFindController finder;
   final input = TextEditingController();
   Future<void>? _saveInFlight;
@@ -188,31 +213,17 @@ class _EditorPageState extends State<EditorPage> {
   final documents = <String, EditorDocument>{};
   bool editorServicesReady = false;
   late final EditorContextMenuController editorContextMenu;
-  bool formatting = false, inspectionBusy = false, inspectionAgain = false;
-  bool softWrap = false, showMiniMap = true;
-  bool showLineNumbers = true,
-      highlightCurrentLine = true,
-      autoClosePairs = true;
-  Set<String> dictionaryWords = {};
-  Set<String> enabledInspections = {
-    'syntax',
-    'types',
-    'references',
-    'unused',
-    'style',
-    'spelling'
-  };
+  bool formatting = false;
+  EditorPreferences editorPreferences = EditorPreferences();
   List<Map<String, dynamic>> allDiagnostics = [];
-  double editorFontSize = 14;
   bool get editorWritable =>
-      !fileBusy &&
-      !checkingRun &&
-      !formatting &&
-      !(documents[currentFile]?.readOnly ?? false);
+      !fileBusy && !checkingRun && !formatting && !(documents[currentFile]?.readOnly ?? false);
+  final _macInset = ValueNotifier<double?>(null);
+
   bool get macKeys => Theme.of(context).platform == TargetPlatform.macOS;
   PyCharmKeymap get keymap => PyCharmKeymap(macKeys);
   bool get miniMapVisible =>
-      showMiniMap && !blueprintMode && MediaQuery.sizeOf(context).width >= 900;
+      editorPreferences.miniMap && !blueprintMode && MediaQuery.sizeOf(context).width >= 900;
   late PythonPromptsBuilder completions;
   late PythonCompletionActions completionKeys;
   late EditorDecorations decorations;
@@ -225,15 +236,12 @@ class _EditorPageState extends State<EditorPage> {
   OverlayEntry? diagnosticHover;
   String? renameHint;
   Timer? renameHintTimer;
-  Timer? semanticTimer;
-  int semanticGeneration = 0;
-  bool semanticBusy = false, semanticAgain = false;
+  final semanticTask = _EditorTask();
   List<Map<String, dynamic>> signatures = [];
   String? signatureSource;
   CodeLineSelection? signatureSelection;
   final codeScroll = CodeScrollController();
-  Timer? analysisTimer;
-  int analysisGeneration = 0;
+  final inspectionTask = _EditorTask();
   bool analyzing = false, checkingRun = false;
   String? checkedSource, analysisFailure, analyzedFile;
   List<Map<String, dynamic>> diagnostics = [];
@@ -247,6 +255,7 @@ class _EditorPageState extends State<EditorPage> {
   set events(List<Map<String, dynamic>> initial) {
     recording = ExecutionRecording(initial);
   }
+
   List<int> get playbackStops => recording.stops;
   bool codeSyncScheduled = false;
 
@@ -271,22 +280,18 @@ class _EditorPageState extends State<EditorPage> {
   final nodeCompilations = <String, NodeCompilation>{};
   final graphLayouts = <String, Map<String, Offset>>{};
   bool showExecution = false, showProject = true, showVariableChanges = true;
-  late final Future<({String version, String executable})?> pythonDetails =
-      RuntimeAdapter.describePython();
+  late final Future<({String version, String executable})?> pythonDetails = RuntimeAdapter.describePython();
   bool blueprintMode = false, projectBeforeBlueprint = true;
   double projectWidth = 256;
   final Set<String> collapsedDirs = {};
   double speed = 1;
   Timer? timer;
-  Map<String, dynamic>? get event =>
-      events.isEmpty ? null : events[cursor.clamp(0, events.length - 1)];
-  List<dynamic> get frames =>
-      (selectedStep ?? event)?['frames'] as List<dynamic>? ?? [];
+  Map<String, dynamic>? get event => events.isEmpty ? null : events[cursor.clamp(0, events.length - 1)];
+  List<dynamic> get frames => (selectedStep ?? event)?['frames'] as List<dynamic>? ?? [];
   Map<String, dynamic> get frame => frames.isEmpty
       ? {}
-      : Map<String, dynamic>.from(frames[
-          (selectedFrame < 0 ? frames.length - 1 : selectedFrame)
-              .clamp(0, frames.length - 1)]);
+      : Map<String, dynamic>.from(
+          frames[(selectedFrame < 0 ? frames.length - 1 : selectedFrame).clamp(0, frames.length - 1)]);
 
   @override
   void initState() {
@@ -303,92 +308,65 @@ class _EditorPageState extends State<EditorPage> {
     inlineModel = suppliedModel ?? LocalCompletionModel();
     inlineModel.addListener(updateInlineStatus);
     if (Platform.isMacOS) {
-      const MethodChannel('dev.pyvis/editor_commands')
-          .setMethodCallHandler((call) async {
+      const commands = MethodChannel('dev.pyvis/editor_commands');
+      commands.setMethodCallHandler((call) async {
         if (!mounted) return;
+        if (call.method == 'toolbarInset') {
+          _macInset.value = (call.arguments as num).toDouble();
+          return;
+        }
         if (call.method.startsWith('edit')) {
           await performNativeEdit(call.method);
           return;
         }
-        switch (call.method) {
-          case 'find':
-            finder.findMode();
-          case 'replace':
-            finder.replaceMode();
-          case 'new':
-            await createFile();
-          case 'open':
-            await openPythonFile();
-          case 'project':
-            await pickProject();
-          case 'save':
-            await saveAllDocuments();
-          case 'saveAs':
-            await save(saveAs: true);
-          case 'close':
-            await closeFile();
-          case 'format':
-            await formatBuffer();
-          case 'imports':
-            await formatBuffer(imports: true);
-          case 'duplicateCode':
-          case 'startNewLine':
-          case 'completeStatement':
-            if (!editorFocus.hasFocus) return;
-            final command = switch (call.method) {
-              'duplicateCode' => EditorCommand.duplicate,
-              'startNewLine' => EditorCommand.startNewLine,
-              _ => EditorCommand.completeStatement,
-            };
-            editorCommands[command]?.call();
-          case 'intentions':
-            if (editorFocus.hasFocus) await showIntentions();
-          case 'check':
-            await checkCode();
-          case 'settings':
-            await openEditorSettings();
-          case 'about':
-            await openAbout();
-          case 'keymap':
-            await openEditorSettings(initialPage: 3);
-          case 'showCode':
-            setState(() => switchWorkspace(false));
-          case 'showFlow':
-            setState(() => switchWorkspace(true));
-          case 'toggleProject':
-            setState(() => showProject = !showProject);
-          case 'toggleConsole':
-            toggleConsole();
-          case 'showProblems':
-            setState(openProblems);
-          case 'goToLine':
-            await goToLineDialog();
-          case 'renameVariable':
-            await renameVariable();
-          case 'definition':
-            await showSymbol('definition');
-          case 'documentation':
-            await showSymbol('documentation');
-          case 'parameters':
-            scheduleSemantic();
-          case 'nextIssue':
-            navigateIssue(1);
-          case 'previousIssue':
-            navigateIssue(-1);
-          case 'run':
-          case 'runDemo':
-            if (entry != null) await run(call.method == 'runDemo');
-          case 'stopRun':
-            if (running) stopRun();
-          case 'openTrace':
-            if (!running && !checkingRun) await importTrace();
-          case 'saveTrace':
-            if (events.isNotEmpty || console.isNotEmpty) await exportTrace();
-        }
+        final FutureOr<void> Function()? action = switch (call.method) {
+          'find' => finder.findMode,
+          'replace' => finder.replaceMode,
+          'new' => createFile,
+          'open' => openPythonFile,
+          'project' => pickProject,
+          'save' => () async {
+              await saveAllDocuments();
+            },
+          'saveAs' => () async {
+              await save(saveAs: true);
+            },
+          'close' => closeFile,
+          'format' => formatBuffer,
+          'imports' => () => formatBuffer(imports: true),
+          'duplicateCode' => focusedEditorCommand(EditorCommand.duplicate),
+          'startNewLine' => focusedEditorCommand(EditorCommand.startNewLine),
+          'completeStatement' => focusedEditorCommand(EditorCommand.completeStatement),
+          'intentions' when editorFocus.hasFocus => showIntentions,
+          'check' => checkCode,
+          'settings' => openEditorSettings,
+          'about' => openAbout,
+          'keymap' => () => openEditorSettings(initialPage: 3),
+          'showCode' => () => setState(() => switchWorkspace(false)),
+          'showFlow' => () => setState(() => switchWorkspace(true)),
+          'toggleProject' => () => setState(() => showProject = !showProject),
+          'toggleConsole' => toggleConsole,
+          'showProblems' => () => setState(openProblems),
+          'goToLine' => goToLineDialog,
+          'renameVariable' => renameVariable,
+          'definition' || 'documentation' => () => showSymbol(call.method),
+          'parameters' => scheduleSemantic,
+          'nextIssue' => () => navigateIssue(1),
+          'previousIssue' => () => navigateIssue(-1),
+          'run' || 'runDemo' when entry != null => () => run(call.method == 'runDemo'),
+          'stopRun' when running => stopRun,
+          'openTrace' when !running && !checkingRun => importTrace,
+          'saveTrace' when events.isNotEmpty || console.isNotEmpty => exportTrace,
+          _ => null,
+        };
+        if (action != null) await action();
       });
+      // A restored window may already be full screen before Flutter starts.
+      unawaited(commands.invokeMethod<double>('toolbarInset').then((value) {
+        if (mounted) _macInset.value ??= value;
+      }).catchError((Object _) {}));
     }
-    editor = CodeLineEditingController(
-        options: const CodeLineOptions(indentSize: 4));
+    editor = CodeLineEditingController(options: const CodeLineOptions(indentSize: 4));
     bindEditorServices();
     editorContextMenu = EditorContextMenuController(editorMenuEntries, () {
       completionPopup.dismiss();
@@ -432,9 +410,7 @@ class _EditorPageState extends State<EditorPage> {
         });
     final path = p.join(RuntimeAdapter.root, 'examples', '逐行运算.py');
     final example = File(path);
-    final source = example.existsSync()
-        ? PythonSourceFile.tryUtf8(example.readAsBytesSync())
-        : null;
+    final source = example.existsSync() ? PythonSourceFile.tryUtf8(example.readAsBytesSync()) : null;
     if (source != null) {
       _loading = true;
       editor.text = source.text;
@@ -443,12 +419,10 @@ class _EditorPageState extends State<EditorPage> {
       recentFiles.add(path);
       entry = path;
       project = p.dirname(path);
-      documents[path] =
-          EditorDocument.existing(path, editor, source.text, source.format);
+      documents[path] = EditorDocument.existing(path, editor, source.text, source.format);
       refreshFiles();
     } else if (welcome && !Platform.isAndroid) {
-      runtimePreparation =
-          RuntimeAdapter.prepareBundledRuntime().catchError((Object e) {
+      runtimePreparation = RuntimeAdapter.prepareBundledRuntime().catchError((Object e) {
         workspacePreparationFailed = true;
         sessionLog.record('workspace_preparation_failed');
         if (mounted) reportError('学习环境加载失败：$e');
@@ -465,8 +439,7 @@ class _EditorPageState extends State<EditorPage> {
       await WidgetsBinding.instance.waitUntilFirstFrameRasterized;
       if (!mounted || workspacePreparationFailed) return;
       sessionLog.record('workspace_ready');
-      sessionLog.detail('workspace_ready_timing',
-          {'duration_ms': workspaceTimer.elapsedMilliseconds});
+      sessionLog.detail('workspace_ready_timing', {'duration_ms': workspaceTimer.elapsedMilliseconds});
       await sessionLog.flush();
     }));
     if (widget.aiEnabled && _ownsInlineModel && inlineModel.available) {
@@ -511,12 +484,10 @@ class _EditorPageState extends State<EditorPage> {
     if (editor.text == _lastText) {
       if (blueprintMode &&
           !_loading &&
-          graphSelectedLine !=
-              editor.index2lineIndex(editor.selection.extentIndex) + 1) {
+          graphSelectedLine != editor.index2lineIndex(editor.selection.extentIndex) + 1) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted && blueprintMode) {
-            setState(() => graphSelectedLine =
-                editor.index2lineIndex(editor.selection.extentIndex) + 1);
+            setState(() => graphSelectedLine = editor.index2lineIndex(editor.selection.extentIndex) + 1);
           }
         });
       }
@@ -530,8 +501,7 @@ class _EditorPageState extends State<EditorPage> {
         if (mounted) {
           setState(() {
             if (blueprintMode) {
-              graphSelectedLine =
-                  editor.index2lineIndex(editor.selection.extentIndex) + 1;
+              graphSelectedLine = editor.index2lineIndex(editor.selection.extentIndex) + 1;
             }
           });
         }
@@ -554,10 +524,8 @@ class _EditorPageState extends State<EditorPage> {
         previous.horizontalOffset = codeScroll.horizontalScroller.offset;
       }
     }
-    analysisTimer?.cancel();
-    semanticTimer?.cancel();
-    analysisGeneration++;
-    semanticGeneration++;
+    inspectionTask.invalidate();
+    semanticTask.invalidate();
     completionPopup.dismiss();
     hideDiagnosticHover();
     // Services bind to a document; every file retains its own controller/undo.
@@ -591,12 +559,12 @@ class _EditorPageState extends State<EditorPage> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || currentFile != document.path) return;
       if (codeScroll.verticalScroller.hasClients) {
-        codeScroll.verticalScroller.jumpTo(document.verticalOffset
-            .clamp(0, codeScroll.verticalScroller.position.maxScrollExtent));
+        codeScroll.verticalScroller
+            .jumpTo(document.verticalOffset.clamp(0, codeScroll.verticalScroller.position.maxScrollExtent));
       }
       if (codeScroll.horizontalScroller.hasClients) {
-        codeScroll.horizontalScroller.jumpTo(document.horizontalOffset
-            .clamp(0, codeScroll.horizontalScroller.position.maxScrollExtent));
+        codeScroll.horizontalScroller.jumpTo(
+            document.horizontalOffset.clamp(0, codeScroll.horizontalScroller.position.maxScrollExtent));
       }
     });
   }
@@ -613,28 +581,15 @@ class _EditorPageState extends State<EditorPage> {
 
   Future<bool> confirmWorkspaceClose() async {
     final changed = documents.values.where((d) => d.dirty).toList();
-    if (changed.isEmpty) return await leaveFile();
-    if (changed.length == 1 && changed.first.path == currentFile) {
-      return await leaveFile();
+    if (changed.isEmpty || changed.length == 1 && changed.first.path == currentFile) {
+      return leaveFile();
     }
-    final choice = await showDialog<String>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-                title: const Text('保存全部修改？'),
-                content: Text(changed.map((d) => p.basename(d.path)).join('、')),
-                actions: [
-                  TextButton(
-                      onPressed: () => Navigator.pop(ctx, 'cancel'),
-                      child: const Text('取消')),
-                  TextButton(
-                      onPressed: () => Navigator.pop(ctx, 'discard'),
-                      child: const Text('放弃修改')),
-                  FilledButton(
-                      onPressed: () => Navigator.pop(ctx, 'save'),
-                      child: const Text('保存全部'))
-                ]));
-    return choice == 'discard' ||
-        (choice == 'save' && await saveAllDocuments());
+    return confirmSaveChanges(
+      title: '保存全部修改？',
+      message: changed.map((d) => p.basename(d.path)).join('、'),
+      saveLabel: '保存全部',
+      saveChanges: saveAllDocuments,
+    );
   }
 
   Future<void>? runtimePreparation;
@@ -652,22 +607,22 @@ class _EditorPageState extends State<EditorPage> {
 
   @override
   void dispose() {
+    _macInset.dispose();
     editorContextMenu.hide(context);
     if (Platform.isMacOS) {
-      const MethodChannel('dev.pyvis/editor_commands')
-          .setMethodCallHandler(null);
+      const MethodChannel('dev.pyvis/editor_commands').setMethodCallHandler(null);
     }
     FocusManager.instance.removeListener(updatePlatformEditState);
     renameHintTimer?.cancel();
     lifecycle.dispose();
     stageScroll.dispose();
-    analysisTimer?.cancel();
+    inspectionTask.timer?.cancel();
     for (final compilation in nodeCompilations.values) {
       compilation.dispose();
     }
     analysis.dispose();
     semantics.dispose();
-    semanticTimer?.cancel();
+    semanticTask.timer?.cancel();
     inlineTimer?.cancel();
     inlineModel.removeListener(updateInlineStatus);
     if (_ownsInlineModel) inlineModel.dispose();
@@ -696,15 +651,10 @@ class _EditorPageState extends State<EditorPage> {
     if (!mounted) return;
     sessionLog.runtimeEvent(value);
     if (value['kind'] == 'finished') {
-      final error = value['error'];
-      sessionLog.finishRun(
-          error == null ? 'completed' :
-            error is Map && error['type'] == 'TimeoutError' ? 'timeout' : 'python_exception',
-          {'output_truncated': value['output_truncated'] == true});
+      sessionLog.finishPython(value);
     } else if (value['kind'] == 'input_request') {
       sessionLog.detail('waiting_for_input', {});
-    } else if (demo && pendingDemoStep && value.containsKey('seq') &&
-        isLearningStop(value)) {
+    } else if (demo && pendingDemoStep && value.containsKey('seq') && isLearningStop(value)) {
       sessionLog.detail('waiting_for_step', {});
     }
     setState(() {
@@ -719,9 +669,7 @@ class _EditorPageState extends State<EditorPage> {
           playing = false;
           timer?.cancel();
         }
-        error = value['error'] == null
-            ? null
-            : Map<String, dynamic>.from(value['error']);
+        error = value['error'] == null ? null : Map<String, dynamic>.from(value['error']);
         if (!demo && error != null) {
           final problem = error!;
           console.append('${problem['type']}：${problem['message']}\n');
@@ -782,13 +730,11 @@ class _EditorPageState extends State<EditorPage> {
         (sources[currentFile] != null && sources[currentFile] != editor.text)) {
       return;
     }
-    editor.selection = CodeLineSelection.collapsed(
-        index: revealSourceLine(editor, line - 1), offset: 0);
+    editor.selection = CodeLineSelection.collapsed(index: revealSourceLine(editor, line - 1), offset: 0);
   }
 
   void scheduleSemantic() {
-    semanticTimer?.cancel();
-    final generation = ++semanticGeneration;
+    final generation = semanticTask.invalidate();
     if ((Platform.isAndroid && welcome && currentFile == null) ||
         !editorFocus.hasFocus ||
         running ||
@@ -797,62 +743,47 @@ class _EditorPageState extends State<EditorPage> {
       signatures = [];
       return;
     }
-    semanticTimer = Timer(
-        const Duration(milliseconds: 140), () => updateSemantic(generation));
+    semanticTask.timer = Timer(const Duration(milliseconds: 140), () => updateSemantic(generation));
   }
 
-  Future<void> updateSemantic(int generation) async {
-    if (semanticBusy) {
-      semanticAgain = true;
-      return;
-    }
-    semanticBusy = true;
-    final source = editor.text;
-    final selection = editor.selection;
-    final file = currentFile ?? '<editor>.py';
-    final line = editor.index2lineIndex(selection.extentIndex);
-    final column = selection.extentOffset;
-    try {
-      final codePointColumn =
-          source.split('\n')[line].substring(0, column).runes.length;
-      final result = await semantics.complete(
-          source, file, line + 1, codePointColumn, project);
-      if (!mounted ||
-          generation != semanticGeneration ||
-          source != editor.text ||
-          line != editor.index2lineIndex(editor.selection.extentIndex) ||
-          column != editor.selection.extentOffset) {
-        return;
-      }
-      setState(() {
-        completions.semanticSource = source;
-        completions.semanticLine = line;
-        completions.semanticColumn = column;
-        completions.semanticCompletions =
-            (result['completions'] as List).cast<Map>();
-        signatureSource = source;
-        signatureSelection = selection;
-        signatures = (result['signatures'] as List)
-            .map((s) => Map<String, dynamic>.from(s))
-            .toList();
+  Future<void> updateSemantic(int generation) => semanticTask.run(() async {
+        final source = editor.text;
+        final selection = editor.selection;
+        final file = currentFile ?? '<editor>.py';
+        final line = editor.index2lineIndex(selection.extentIndex);
+        final column = selection.extentOffset;
+        try {
+          final codePointColumn = source.split('\n')[line].substring(0, column).runes.length;
+          final result = await semantics.complete(source, file, line + 1, codePointColumn, project);
+          if (!mounted ||
+              generation != semanticTask.generation ||
+              source != editor.text ||
+              line != editor.index2lineIndex(editor.selection.extentIndex) ||
+              column != editor.selection.extentOffset) {
+            return;
+          }
+          setState(() {
+            completions.semanticSource = source;
+            completions.semanticLine = line;
+            completions.semanticColumn = column;
+            completions.semanticCompletions = (result['completions'] as List).cast<Map>();
+            signatureSource = source;
+            signatureSelection = selection;
+            signatures = (result['signatures'] as List).map((s) => Map<String, dynamic>.from(s)).toList();
+          });
+          if (result['context'] is Map) {
+            decorations.setContext(result['context'] as Map, source);
+          }
+          completionPopup.refresh();
+        } catch (_) {
+          // Keep local syntax/AST suggestions when semantic analysis is unavailable.
+          if (mounted && generation == semanticTask.generation) {
+            setState(() => signatures = []);
+          }
+        }
+      }, () {
+        if (mounted) scheduleSemantic();
       });
-      if (result['context'] is Map) {
-        decorations.setContext(result['context'] as Map, source);
-      }
-      completionPopup.refresh();
-    } catch (_) {
-      // Keep local syntax/AST suggestions when semantic analysis is unavailable.
-      if (mounted && generation == semanticGeneration) {
-        setState(() => signatures = []);
-      }
-    } finally {
-      semanticBusy = false;
-      if (semanticAgain && mounted) {
-        semanticAgain = false;
-        scheduleSemantic();
-      }
-    }
-  }
 
   static const nativeEditIntents = <String, Intent>{
     'editUndo': UndoTextIntent(SelectionChangedCause.keyboard),
@@ -877,8 +808,7 @@ class _EditorPageState extends State<EditorPage> {
     lastRunMenuState = state;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || lastRunMenuState != state) return;
-      unawaited(const MethodChannel('dev.pyvis/editor_commands')
-          .invokeMethod<void>('runMenuState', {
+      unawaited(const MethodChannel('dev.pyvis/editor_commands').invokeMethod<void>('runMenuState', {
         'run': state.canRun,
         'runDemo': state.canRun,
         'stopRun': state.canStop,
@@ -890,8 +820,7 @@ class _EditorPageState extends State<EditorPage> {
 
   void updatePlatformEditState() {
     if (!Platform.isMacOS || !mounted || !editorServicesReady) return;
-    if (SchedulerBinding.instance.schedulerPhase ==
-        SchedulerPhase.persistentCallbacks) {
+    if (SchedulerBinding.instance.schedulerPhase == SchedulerPhase.persistentCallbacks) {
       scheduleMicrotask(updatePlatformEditState);
       return;
     }
@@ -906,18 +835,14 @@ class _EditorPageState extends State<EditorPage> {
           _ => true,
         };
       }
-      if (name == 'editPaste' &&
-          learningPanelKey.currentState?.questionHasFocus == true) {
+      if (name == 'editPaste' && learningPanelKey.currentState?.questionHasFocus == true) {
         return true;
       }
       final intent = nativeEditIntents[name]!;
-      return context != null &&
-          (Actions.maybeFind(context, intent: intent)?.isEnabled(intent) ??
-              false);
+      return context != null && (Actions.maybeFind(context, intent: intent)?.isEnabled(intent) ?? false);
     }
 
-    unawaited(const MethodChannel('dev.pyvis/editor_commands')
-        .invokeMethod<void>('editState', {
+    unawaited(const MethodChannel('dev.pyvis/editor_commands').invokeMethod<void>('editState', {
       for (final name in nativeEditIntents.keys) name: enabled(name),
       for (final name in ['duplicateCode', 'startNewLine', 'completeStatement'])
         name: code && editorWritable && !editor.isComposing,
@@ -947,8 +872,7 @@ class _EditorPageState extends State<EditorPage> {
         case 'editSelectAll':
           editor.selectAll();
       }
-    } else if (name == 'editPaste' &&
-        learningPanelKey.currentState?.questionHasFocus == true) {
+    } else if (name == 'editPaste' && learningPanelKey.currentState?.questionHasFocus == true) {
       await learningPanelKey.currentState?.pasteQuestion();
     } else {
       final context = FocusManager.instance.primaryFocus?.context;
@@ -989,8 +913,7 @@ class _EditorPageState extends State<EditorPage> {
       final line = editor.index2lineIndex(selection.extentIndex);
       final column = selection.extentOffset;
       final rows = source.split('\n');
-      final offset =
-          rows.take(line).fold<int>(0, (n, row) => n + row.length + 1) + column;
+      final offset = rows.take(line).fold<int>(0, (n, row) => n + row.length + 1) + column;
       final prefix = source.substring(0, offset);
       if (prefix.trim().isEmpty || !pythonCodePosition(prefix)) return;
       final file = currentFile;
@@ -1006,8 +929,7 @@ class _EditorPageState extends State<EditorPage> {
           !_loading &&
           source == editor.text;
       try {
-        await for (final prediction
-            in inlineModel.predictions(prefix, source.substring(offset))) {
+        await for (final prediction in inlineModel.predictions(prefix, source.substring(offset))) {
           if (!isCurrent()) return;
           final reply = await inlineChecks.request({
             'action': 'validate_inline',
@@ -1041,10 +963,8 @@ class _EditorPageState extends State<EditorPage> {
       final screen = MediaQuery.sizeOf(context);
       final width = (screen.width - 24).clamp(180, 440).toDouble();
       return Positioned(
-          left: anchor.left
-              .clamp(8, (screen.width - width - 8).clamp(8, screen.width)),
-          top: (anchor.bottom + 6)
-              .clamp(8, (screen.height - 150).clamp(8, screen.height)),
+          left: anchor.left.clamp(8, (screen.width - width - 8).clamp(8, screen.width)),
+          top: (anchor.bottom + 6).clamp(8, (screen.height - 150).clamp(8, screen.height)),
           width: width,
           child: IgnorePointer(
               child: Material(
@@ -1058,18 +978,12 @@ class _EditorPageState extends State<EditorPage> {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Text('${issue['message']}',
-                                style: TextStyle(
-                                    fontSize: 12,
-                                    color:
-                                        InspectionStyle.forIssue(issue).color)),
+                                style: TextStyle(fontSize: 12, color: InspectionStyle.forIssue(issue).color)),
                             const SizedBox(height: 6),
-                            Text('${issue['hint']}',
-                                style: const TextStyle(fontSize: 12)),
+                            Text('${issue['hint']}', style: const TextStyle(fontSize: 12)),
                             const SizedBox(height: 6),
-                            Text(
-                                '${p.basename(issue['file'])}:${issue['line']}:${issue['column']}',
-                                style:
-                                    const TextStyle(fontSize: 10, color: muted))
+                            Text('${p.basename(issue['file'])}:${issue['line']}:${issue['column']}',
+                                style: const TextStyle(fontSize: 10, color: muted))
                           ])))));
     });
     Overlay.of(context).insert(diagnosticHover!);
@@ -1084,8 +998,8 @@ class _EditorPageState extends State<EditorPage> {
     });
   }
 
-  Widget parameterHint() => Positioned.fill(child:
-          IgnorePointer(child: LayoutBuilder(builder: (context, constraints) {
+  Widget parameterHint() =>
+      Positioned.fill(child: IgnorePointer(child: LayoutBuilder(builder: (context, constraints) {
         return AnimatedBuilder(
             animation: Listenable.merge([
               editor,
@@ -1106,48 +1020,37 @@ class _EditorPageState extends State<EditorPage> {
                 return const SizedBox.shrink();
               }
               final paragraphs = renderedLines?.value?.paragraphs ?? [];
-              final matches = paragraphs
-                  .where((p) => p.index == editor.selection.extentIndex);
+              final matches = paragraphs.where((p) => p.index == editor.selection.extentIndex);
               if (matches.isEmpty) return const SizedBox.shrink();
               final paragraph = matches.first;
-              final point = paragraph.getOffset(
-                  TextPosition(offset: editor.selection.extentOffset));
+              final point = paragraph.getOffset(TextPosition(offset: editor.selection.extentOffset));
               if (point == null) return const SizedBox.shrink();
-              final gutter =
-                  gutterKey.currentContext?.findRenderObject() as RenderBox?;
+              final gutter = gutterKey.currentContext?.findRenderObject() as RenderBox?;
               final gutterWidth = gutter?.size.width ?? 65;
-              final caret = Rect.fromLTWH(
-                  gutterWidth + paragraph.offset.dx + point.dx,
-                  paragraph.offset.dy + point.dy,
-                  1,
-                  paragraph.preferredLineHeight);
+              final caret = Rect.fromLTWH(gutterWidth + paragraph.offset.dx + point.dx,
+                  paragraph.offset.dy + point.dy, 1, paragraph.preferredLineHeight);
               final surface = context.findRenderObject() as RenderBox?;
               final origin = surface?.localToGlobal(Offset.zero) ?? Offset.zero;
               final avoid = completionPopup.bounds?.shift(-origin);
               final viewport = Rect.fromLTRB(
                   gutterWidth,
                   4,
-                  constraints.maxWidth -
-                      18 -
-                      (miniMapVisible ? editorMiniMapWidth : 0),
+                  constraints.maxWidth - 18 - (miniMapVisible ? editorMiniMapWidth : 0),
                   constraints.maxHeight - 4);
               final width = viewport.width.clamp(0, 520).toDouble();
-              final box = placeParameterHint(
-                  caret, Size(width, ParameterHint.height), viewport,
-                  avoid: avoid);
+              final box =
+                  placeParameterHint(caret, Size(width, ParameterHint.height), viewport, avoid: avoid);
               if (box == null) return const SizedBox.shrink();
               return Stack(children: [
-                Positioned.fromRect(
-                    rect: box,
-                    child: ParameterHint(signature: signatures.first))
+                Positioned.fromRect(rect: box, child: ParameterHint(signature: signatures.first))
               ]);
             });
       })));
 
   void scheduleAnalysis() {
-    analysisTimer?.cancel();
+    inspectionTask.timer?.cancel();
     if (Platform.isAndroid && welcome && currentFile == null) return;
-    final generation = ++analysisGeneration;
+    final generation = ++inspectionTask.generation;
     if (analyzedFile != currentFile) {
       completions.analysis = {};
       completions.semanticSource = null;
@@ -1161,82 +1064,64 @@ class _EditorPageState extends State<EditorPage> {
     diagnostics = [];
     allDiagnostics = [];
     analyzing = true;
-    analysisTimer = Timer(
-        const Duration(milliseconds: 350), () => analyzeBuffer(generation));
+    inspectionTask.timer = Timer(const Duration(milliseconds: 350), () => analyzeBuffer(generation));
   }
 
-  Future<void> analyzeBuffer(int generation) async {
-    if (inspectionBusy) {
-      inspectionAgain = true;
-      return;
-    }
-    inspectionBusy = true;
-    final source = editor.text;
-    final file = currentFile ?? '<editor>';
-    try {
-      final result = await analysis.analyze(
-          source,
-          file,
-          project,
-          {for (final d in documents.values) d.path: d.controller.text},
-          dictionaryWords.toList());
-      if (!mounted ||
-          generation != analysisGeneration ||
-          source != editor.text ||
-          file != (currentFile ?? '<editor>')) {
-        return;
-      }
-      setState(() {
-        completions.analysis = result;
-        allDiagnostics = (result['diagnostics'] as List)
-            .map((d) => Map<String, dynamic>.from(d))
-            .toList();
-        diagnostics = allDiagnostics
-            .where((d) => enabledInspections.contains(inspectionGroup(d)))
-            .toList();
-        checkedSource = source;
-        analyzing = false;
-        final failures = result['inspection_failures'] as List? ?? [];
-        analysisFailure = failures.isEmpty ? null : failures.join('；');
+  Future<void> analyzeBuffer(int generation) => inspectionTask.run(() async {
+        final source = editor.text;
+        final file = currentFile ?? '<editor>';
+        try {
+          final result = await analysis.analyze(
+              source,
+              file,
+              project,
+              {for (final d in documents.values) d.path: d.controller.text},
+              editorPreferences.dictionaryWords.toList());
+          if (!mounted ||
+              generation != inspectionTask.generation ||
+              source != editor.text ||
+              file != (currentFile ?? '<editor>')) {
+            return;
+          }
+          setState(() {
+            completions.analysis = result;
+            allDiagnostics =
+                (result['diagnostics'] as List).map((d) => Map<String, dynamic>.from(d)).toList();
+            filterDiagnostics();
+            checkedSource = source;
+            analyzing = false;
+            final failures = result['inspection_failures'] as List? ?? [];
+            analysisFailure = failures.isEmpty ? null : failures.join('；');
+          });
+          decorations.setAnalysis(result, source, diagnostics.where((d) => d['file'] == file).toList());
+          completionPopup.refresh();
+        } catch (e) {
+          if (mounted && generation == inspectionTask.generation) {
+            setState(() {
+              analyzing = false;
+              analysisFailure = '$e';
+            });
+          }
+        }
+      }, () {
+        if (mounted) scheduleAnalysis();
       });
-      decorations.setAnalysis(
-          result, source, diagnostics.where((d) => d['file'] == file).toList());
-      completionPopup.refresh();
-    } catch (e) {
-      if (mounted && generation == analysisGeneration) {
-        setState(() {
-          analyzing = false;
-          analysisFailure = '$e';
-        });
-      }
-    } finally {
-      inspectionBusy = false;
-      if (inspectionAgain && mounted) {
-        inspectionAgain = false;
-        scheduleAnalysis();
-      }
-    }
+
+  List<Map<String, dynamic>> get fileDiagnostics =>
+      diagnostics.where((d) => d['file'] == currentFile).toList();
+
+  void filterDiagnostics() {
+    diagnostics =
+        allDiagnostics.where((d) => editorPreferences.inspections.contains(inspectionGroup(d))).toList();
   }
 
   void applyEditorPreferences(EditorPreferences preferences) {
     sessionLog.deep = preferences.deepLogging;
     setState(() {
-      deepLogging = preferences.deepLogging;
-      editorFontSize = preferences.fontSize;
-      softWrap = preferences.softWrap;
-      showMiniMap = preferences.miniMap;
-      showLineNumbers = preferences.lineNumbers;
-      highlightCurrentLine = preferences.highlightCurrentLine;
-      autoClosePairs = preferences.autoClosePairs;
-      warnBeforeSharingAiContext = preferences.warnBeforeSharingAiContext;
-      enabledInspections = preferences.inspections;
-      dictionaryWords = preferences.dictionaryWords;
-      diagnostics = allDiagnostics
-          .where((d) => enabledInspections.contains(inspectionGroup(d)))
-          .toList();
+      editorPreferences = preferences;
+      filterDiagnostics();
     });
-    decorations.setAnalysis(completions.analysis, editor.text,
-        diagnostics.where((d) => d['file'] == currentFile).toList());
+    decorations.setAnalysis(completions.analysis, editor.text, fileDiagnostics);
   }
 
   Future<void> loadEditorPreferences() async {
@@ -1246,20 +1131,8 @@ class _EditorPageState extends State<EditorPage> {
     } catch (_) {/* Invalid old preferences keep the defaults. */}
   }
 
-  EditorPreferences get editorPreferences => EditorPreferences(
-      fontSize: editorFontSize,
-      deepLogging: deepLogging,
-      softWrap: softWrap,
-      miniMap: showMiniMap,
-      lineNumbers: showLineNumbers,
-      highlightCurrentLine: highlightCurrentLine,
-      autoClosePairs: autoClosePairs,
-      warnBeforeSharingAiContext: warnBeforeSharingAiContext,
-      inspections: enabledInspections,
-      dictionaryWords: dictionaryWords);
-
   final aiConfigStore = AiConfigStore(cacheForSession: true);
-  bool warnBeforeSharingAiContext = true;
+  bool get warnBeforeSharingAiContext => editorPreferences.warnBeforeSharingAiContext;
   final learningMessages = <AiMessage>[];
   Map<String, dynamic>? learningDiagnostic;
   Map<String, String>? learningContext;
@@ -1270,7 +1143,7 @@ class _EditorPageState extends State<EditorPage> {
   bool get editorTabActive => !(chatTabOpen && chatTabSelected);
 
   Future<void> hideAiContextWarning() async {
-    setState(() => warnBeforeSharingAiContext = false);
+    setState(() => editorPreferences.warnBeforeSharingAiContext = false);
     try {
       await editorPreferences.save();
     } catch (_) {
@@ -1294,8 +1167,7 @@ class _EditorPageState extends State<EditorPage> {
   void showAiNotice() {
     ScaffoldMessenger.of(context)
       ..removeCurrentSnackBar()
-      ..showSnackBar(
-          const SnackBar(content: Text('开发中'), duration: Duration(seconds: 2)));
+      ..showSnackBar(const SnackBar(content: Text('开发中'), duration: Duration(seconds: 2)));
   }
 
   void toggleLearningAi() {
@@ -1322,10 +1194,8 @@ class _EditorPageState extends State<EditorPage> {
     final step = selectedStep ?? event;
     final contextData = <String, String>{
       if (selectedCode.isNotEmpty) '选中的代码': selectedCode,
-      if (currentError != null)
-        '当前错误': const JsonEncoder.withIndent('  ').convert(currentError),
-      if (step != null)
-        '当前演示步骤': const JsonEncoder.withIndent('  ').convert(step),
+      if (currentError != null) '当前错误': const JsonEncoder.withIndent('  ').convert(currentError),
+      if (step != null) '当前演示步骤': const JsonEncoder.withIndent('  ').convert(step),
     };
     setState(() {
       learningContext = contextData;
@@ -1336,9 +1206,7 @@ class _EditorPageState extends State<EditorPage> {
   }
 
   String learningDisplayPath(String path, String? root) =>
-      root != null && p.isWithin(root, path)
-          ? p.relative(path, from: root)
-          : p.basename(path);
+      root != null && p.isWithin(root, path) ? p.relative(path, from: root) : p.basename(path);
 
   LearningReference fileLearningReference(String path) {
     final root = project;
@@ -1374,28 +1242,24 @@ class _EditorPageState extends State<EditorPage> {
     ];
   }
 
-  Widget draggableLearningReference(
-          LearningReference reference, Widget child) =>
-      !widget.aiEnabled
-          ? child
-          : Draggable<LearningReference>(
-              data: reference,
-              maxSimultaneousDrags: 1,
-              onDragStarted: () {
-                if (!showLearningAi) openLearningAi();
-              },
-              feedback: Material(
-                color: PyvisColors.selection,
-                borderRadius: BorderRadius.circular(6),
-                child: Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  child: Text(reference.label,
-                      style: const TextStyle(fontSize: 12)),
-                ),
-              ),
-              child: child,
-            );
+  Widget draggableLearningReference(LearningReference reference, Widget child) => !widget.aiEnabled
+      ? child
+      : Draggable<LearningReference>(
+          data: reference,
+          maxSimultaneousDrags: 1,
+          onDragStarted: () {
+            if (!showLearningAi) openLearningAi();
+          },
+          feedback: Material(
+            color: PyvisColors.selection,
+            borderRadius: BorderRadius.circular(6),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              child: Text(reference.label, style: const TextStyle(fontSize: 12)),
+            ),
+          ),
+          child: child,
+        );
 
   Future<String> readLearningReference(String path, String? root) async {
     const maxBytes = 48 * 1024;
@@ -1431,22 +1295,24 @@ class _EditorPageState extends State<EditorPage> {
       child: ExcludeFocus(
           excluding: !showLearningAi,
           child: SizedBox(
-              width: chatInEditor
-                  ? double.infinity
-                  : (MediaQuery.sizeOf(context).width * .42).clamp(240, 360),
-              child: LearningAiPanel(
-                  key: learningPanelKey,
-                  inEditor: chatInEditor,
-                  onChatsChanged: () => setState(() {}),
-                  onModelChanged: () => setState(() {}),
-                  onTogglePlacement: toggleChatPlacement,
-                  available: learningContext!,
-                  warnBeforeSharingContext: warnBeforeSharingAiContext,
-                  onHideContextWarning: hideAiContextWarning,
-                  messages: learningMessages,
-                  store: aiConfigStore,
-                  references: learningReferences,
-                  onClose: hideLearningAi))));
+              width:
+                  chatInEditor ? double.infinity : (MediaQuery.sizeOf(context).width * .42).clamp(240, 360),
+              child: buildLearningAiPanel(inWelcome: false))));
+
+  Widget buildLearningAiPanel({required bool inWelcome}) => LearningAiPanel(
+        key: learningPanelKey,
+        inEditor: !inWelcome && chatInEditor,
+        onChatsChanged: inWelcome ? null : () => setState(() {}),
+        onModelChanged: () => setState(() {}),
+        onTogglePlacement: toggleChatPlacement,
+        available: inWelcome ? learningContext ?? const {} : learningContext!,
+        warnBeforeSharingContext: warnBeforeSharingAiContext,
+        onHideContextWarning: hideAiContextWarning,
+        messages: learningMessages,
+        store: aiConfigStore,
+        references: learningReferences,
+        onClose: hideLearningAi,
+      );
 
   Future<void> openEditorSettings({int initialPage = 0}) async {
     if (initialPage == 4 && !widget.aiEnabled) return showAiNotice();
@@ -1469,11 +1335,15 @@ class _EditorPageState extends State<EditorPage> {
             aiStore: aiConfigStore,
             initialPage: initialPage,
             onApply: savePreferences,
+            log: sessionLog,
             onExportLogs: exportLogs,
             preferences: editorPreferences));
     if (!mounted || preferences == null) return;
     await savePreferences(preferences);
   }
+
+  VoidCallback? focusedEditorCommand(EditorCommand command) =>
+      editorFocus.hasFocus ? editorCommands[command] : null;
 
   Map<EditorCommand, VoidCallback> get editorCommands => {
         EditorCommand.renameVariable: renameVariable,
@@ -1500,25 +1370,15 @@ class _EditorPageState extends State<EditorPage> {
   List<EditorMenuEntry> editorMenuEntries() => [
         EditorMenuEntry('cut', '剪切', () => editor.cut(),
             shortcut: macKeys ? '⌘X' : 'Ctrl+X', enabled: editorWritable),
-        EditorMenuEntry('copy', '复制', () => editor.copy(),
-            shortcut: macKeys ? '⌘C' : 'Ctrl+C'),
+        EditorMenuEntry('copy', '复制', () => editor.copy(), shortcut: macKeys ? '⌘C' : 'Ctrl+C'),
         EditorMenuEntry('paste', '粘贴', () => editor.paste(),
             shortcut: macKeys ? '⌘V' : 'Ctrl+V', enabled: editorWritable),
-        for (final command in const [
-          EditorCommand.duplicate,
-          EditorCommand.definition,
-          EditorCommand.documentation,
-          EditorCommand.parameters,
-          EditorCommand.renameVariable,
-          EditorCommand.format,
-          EditorCommand.imports,
-          EditorCommand.intentions,
-          EditorCommand.goToLine,
-        ])
-          EditorMenuEntry(command.name, editorCommandLabels[command]!, () {
-            editorFocus.requestFocus();
-            editorCommands[command]!();
-          }, shortcut: keymap.label(command), enabled: editorWritable),
+        for (final command in editorCommandLabels.keys)
+          if (command != EditorCommand.nextIssue && command != EditorCommand.previousIssue)
+            EditorMenuEntry(command.name, editorCommandLabels[command]!, () {
+              editorFocus.requestFocus();
+              editorCommands[command]!();
+            }, shortcut: keymap.label(command), enabled: editorWritable),
         EditorMenuEntry('inspect', '检查代码', checkCode),
       ];
 
@@ -1526,29 +1386,24 @@ class _EditorPageState extends State<EditorPage> {
     final lines = editor.text.split('\n');
     final line = sourceLine.clamp(0, lines.length - 1);
     final index = revealSourceLine(editor, line);
-    editor.selection = CodeLineSelection.collapsed(
-        index: index, offset: column.clamp(0, lines[line].length));
+    editor.selection = CodeLineSelection.collapsed(index: index, offset: column.clamp(0, lines[line].length));
     editorFocus.requestFocus();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
-        codeScroll.makeCenterIfInvisible(CodeLinePosition(
-            index: index, offset: editor.selection.extentOffset));
+        codeScroll
+            .makeCenterIfInvisible(CodeLinePosition(index: index, offset: editor.selection.extentOffset));
       }
     });
   }
 
   void navigateIssue(int direction) {
-    final issues = diagnostics.where((d) => d['file'] == currentFile).toList()
+    final issues = fileDiagnostics
       ..sort((a, b) {
         final byLine = (a['line'] as int).compareTo(b['line'] as int);
-        return byLine != 0
-            ? byLine
-            : (a['column'] as int).compareTo(b['column'] as int);
+        return byLine != 0 ? byLine : (a['column'] as int).compareTo(b['column'] as int);
       });
     if (issues.isEmpty) return;
-    final highest = issues
-        .map((d) => InspectionStyle.forIssue(d).priority)
-        .reduce((a, b) => a > b ? a : b);
+    final highest = issues.map((d) => InspectionStyle.forIssue(d).priority).reduce((a, b) => a > b ? a : b);
     issues.removeWhere((d) => InspectionStyle.forIssue(d).priority < highest);
     final line = editor.index2lineIndex(editor.selection.extentIndex) + 1;
     final column = editor.codeLines[editor.selection.extentIndex].text
@@ -1569,9 +1424,7 @@ class _EditorPageState extends State<EditorPage> {
   String get caretLocation {
     final caret = editor.selection;
     final line = editor.index2lineIndex(caret.extentIndex) + 1;
-    final column =
-        editor.extentLine.text.substring(0, caret.extentOffset).runes.length +
-            1;
+    final column = editor.extentLine.text.substring(0, caret.extentOffset).runes.length + 1;
     return '$line:$column';
   }
 
@@ -1581,8 +1434,7 @@ class _EditorPageState extends State<EditorPage> {
     final location = caretLocation;
     final value = await showDialog<String>(
         context: context,
-        builder: (_) => EditorGoToLineDialog(
-            initial: location, lineCount: editor.text.split('\n').length));
+        builder: (_) => EditorGoToLineDialog(initial: location, lineCount: editor.text.split('\n').length));
     if (!mounted || value == null || !identical(editor, document)) return;
     final parts = value.split(':');
     final line = int.tryParse(parts.first.trim());
@@ -1596,29 +1448,18 @@ class _EditorPageState extends State<EditorPage> {
 
   Future<void> renameVariable() async {
     final file = currentFile;
-    if (file == null ||
-        !editorTabActive ||
-        !editorWritable ||
-        editor.isComposing) {
+    if (file == null || !editorTabActive || !editorWritable || editor.isComposing) {
       return;
     }
     if (renameHint != null) setState(() => renameHint = null);
     final document = editor;
     final source = document.text, selection = document.selection;
     final line = document.index2lineIndex(selection.startIndex);
-    final column = source
-        .split('\n')[line]
-        .substring(0, selection.startOffset)
-        .runes
-        .length;
+    final column = source.split('\n')[line].substring(0, selection.startOffset).runes.length;
     bool stillCurrent() =>
-        identical(document, editor) &&
-        currentFile == file &&
-        editorWritable &&
-        editor.text == source;
+        identical(document, editor) && currentFile == file && editorWritable && editor.text == source;
     try {
-      final info = await semantics.symbol(
-          'rename', source, file, line + 1, column, project);
+      final info = await semantics.symbol('rename', source, file, line + 1, column, project);
       if (!mounted || !stillCurrent()) return;
       final result = await showDialog<Map<String, dynamic>>(
           context: context,
@@ -1627,15 +1468,13 @@ class _EditorPageState extends State<EditorPage> {
               name: info['name'] as String,
               file: p.basename(file),
               count: info['count'] as int,
-              submit: (name) => semantics.symbol(
-                  'rename', source, file, line + 1, column, project,
-                  candidate: name)));
+              submit: (name) =>
+                  semantics.symbol('rename', source, file, line + 1, column, project, candidate: name)));
       if (!mounted || result == null || !stillCurrent()) return;
       expandAllCode(editor);
       editor.selectAll();
       editor.replaceSelection(result['source'] as String);
-      goToSource(line,
-          selection.startOffset.clamp(0, editor.text.split('\n')[line].length));
+      goToSource(line, selection.startOffset.clamp(0, editor.text.split('\n')[line].length));
       setState(() => status = '已重命名 ${result['count']} 处变量');
     } catch (e) {
       if (!mounted || !stillCurrent() || document.selection != selection) {
@@ -1659,8 +1498,7 @@ class _EditorPageState extends State<EditorPage> {
     }
     final source = editor.text, file = currentFile ?? '<editor>.py';
     final selection = editor.selection;
-    final line = editor.index2lineIndex(selection.extentIndex),
-        column = selection.extentOffset;
+    final line = editor.index2lineIndex(selection.extentIndex), column = selection.extentOffset;
     completionPopup.dismiss();
     decorations.dismissInline();
     setState(() => formatting = true);
@@ -1668,11 +1506,8 @@ class _EditorPageState extends State<EditorPage> {
       final selectionRange = selection.isCollapsed
           ? null
           : '${editor.index2lineIndex(selection.startIndex) + 1}:${source.split('\n')[editor.index2lineIndex(selection.startIndex)].substring(0, selection.startOffset).runes.length + 1}-${editor.index2lineIndex(selection.endIndex) + 1}:${source.split('\n')[editor.index2lineIndex(selection.endIndex)].substring(0, selection.endOffset).runes.length + 1}';
-      final result = await semantics.format(source, file,
-          imports: imports, selection: selectionRange);
-      if (!mounted ||
-          editor.text != source ||
-          (currentFile ?? '<editor>.py') != file) {
+      final result = await semantics.format(source, file, imports: imports, selection: selectionRange);
+      if (!mounted || editor.text != source || (currentFile ?? '<editor>.py') != file) {
         return;
       }
       final formatted = result['source'] as String;
@@ -1695,19 +1530,11 @@ class _EditorPageState extends State<EditorPage> {
     final source = editor.text, file = currentFile ?? '<editor>.py';
     final selection = editor.selection;
     final line = editor.index2lineIndex(selection.extentIndex);
-    final column = source
-        .split('\n')[line]
-        .substring(0, selection.extentOffset)
-        .runes
-        .length;
+    final column = source.split('\n')[line].substring(0, selection.extentOffset).runes.length;
     try {
-      final result = await semantics.symbol(
-          action, source, file, line + 1, column, project,
-          candidate: completionPopup.notifier?.value
-              .prompts[completionPopup.notifier!.value.index].word);
-      if (!mounted ||
-          source != editor.text ||
-          file != (currentFile ?? '<editor>.py')) {
+      final result = await semantics.symbol(action, source, file, line + 1, column, project,
+          candidate: completionPopup.notifier?.value.prompts[completionPopup.notifier!.value.index].word);
+      if (!mounted || source != editor.text || file != (currentFile ?? '<editor>.py')) {
         return;
       }
       if (action == 'definition') {
@@ -1719,26 +1546,21 @@ class _EditorPageState extends State<EditorPage> {
         final d = definitions.first;
         final definitionPath = d['file'] as String;
         if (definitionPath != currentFile) {
-          await openFile(File(definitionPath),
-              updateEntry: false, preserveProject: project != null);
+          await openFile(File(definitionPath), updateEntry: false, preserveProject: project != null);
         }
         if (!mounted || currentFile != File(definitionPath).absolute.path) return;
         if (project != null && !p.isWithin(project!, currentFile!)) {
           documents[currentFile]?.readOnly = true;
         }
-        goToSource(
-            (d['line'] as int) - 1,
-            pythonColumnOffset(editor.text.split('\n')[(d['line'] as int) - 1],
-                d['column'] as int));
+        goToSource((d['line'] as int) - 1,
+            pythonColumnOffset(editor.text.split('\n')[(d['line'] as int) - 1], d['column'] as int));
       } else {
         final docs = (result['documentation'] as List).cast<Map>();
         if (docs.isEmpty) {
           reportError('未找到此位置的文档。');
           return;
         }
-        await showDialog<void>(
-            context: context,
-            builder: (_) => QuickDocumentation(documents: docs));
+        await showDialog<void>(context: context, builder: (_) => QuickDocumentation(documents: docs));
       }
     } catch (error) {
       if (mounted) reportError('无法获取代码信息：$error');
@@ -1752,63 +1574,49 @@ class _EditorPageState extends State<EditorPage> {
     final file = currentFile;
     final line = editor.index2lineIndex(editor.selection.extentIndex) + 1;
     final issues = diagnostics
-        .where((d) =>
-            d['file'] == currentFile &&
-            d['line'] <= line &&
-            (d['end_line'] ?? d['line']) >= line)
+        .where((d) => d['file'] == currentFile && d['line'] <= line && (d['end_line'] ?? d['line']) >= line)
         .toList();
     final fixes = <Map>[];
     for (final issue in issues) {
-      fixes.addAll((issue['fixes'] as List? ?? [])
-          .cast<Map>()
-          .where((f) => f['applicability'] == 'safe'));
+      fixes.addAll((issue['fixes'] as List? ?? []).cast<Map>().where((f) => f['applicability'] == 'safe'));
     }
     final gutter = gutterKey.currentContext?.findRenderObject() as RenderBox?;
     final paragraphs = renderedLines?.value?.paragraphs ?? [];
-    final current =
-        paragraphs.where((p) => p.index == editor.selection.extentIndex);
+    final current = paragraphs.where((p) => p.index == editor.selection.extentIndex);
     var anchor = const Offset(200, 140);
     if (gutter != null && current.isNotEmpty) {
       final p = current.first;
-      final point =
-          p.getOffset(TextPosition(offset: editor.selection.extentOffset));
+      final point = p.getOffset(TextPosition(offset: editor.selection.extentOffset));
       if (point != null) {
         anchor = gutter.localToGlobal(Offset(
-            gutter.size.width + p.offset.dx + point.dx,
-            p.offset.dy + point.dy + p.preferredLineHeight));
+            gutter.size.width + p.offset.dx + point.dx, p.offset.dy + point.dy + p.preferredLineHeight));
       }
     }
     final screen = MediaQuery.sizeOf(context);
     final chosen = await showMenu<int>(
         context: context,
         color: PyvisColors.raised,
-        position: RelativeRect.fromLTRB(anchor.dx.clamp(0, screen.width - 40),
-            anchor.dy.clamp(0, screen.height - 40), 0, 0),
+        position: RelativeRect.fromLTRB(
+            anchor.dx.clamp(0, screen.width - 40), anchor.dy.clamp(0, screen.height - 40), 0, 0),
         items: [
           for (var i = 0; i < fixes.length; i++)
             IdeMenuItem(
                 value: i,
                 height: 30,
-                child: Text('${fixes[i]['title']}',
-                    style: const TextStyle(fontSize: 12))),
-          const IdeMenuItem(
-              value: -1,
-              height: 30,
-              child: Text('显示问题详情', style: TextStyle(fontSize: 12))),
+                child: Text('${fixes[i]['title']}', style: const TextStyle(fontSize: 12))),
+          const IdeMenuItem(value: -1, height: 30, child: Text('显示问题详情', style: TextStyle(fontSize: 12))),
         ]);
     if (!mounted || chosen == null) return;
     if (chosen < 0) {
       setState(openProblems);
       return;
     }
-    if (file != currentFile ||
-        source != editor.text ||
-        checkedSource != source) {
+    if (file != currentFile || source != editor.text || checkedSource != source) {
       reportError('代码已变化，请重新检查后再修复。');
       return;
     }
     if (fixes[chosen]['action'] == 'dictionary_add') {
-      dictionaryWords.add('${fixes[chosen]['word']}'.toLowerCase());
+      editorPreferences.dictionaryWords.add('${fixes[chosen]['word']}'.toLowerCase());
       try {
         await editorPreferences.save();
       } catch (error) {
@@ -1829,11 +1637,7 @@ class _EditorPageState extends State<EditorPage> {
 
     final edits = (fixes[chosen]['edits'] as List)
         .cast<Map>()
-        .map((e) => (
-              start: offset(e['location']),
-              end: offset(e['end_location']),
-              text: '${e['content']}'
-            ))
+        .map((e) => (start: offset(e['location']), end: offset(e['end_location']), text: '${e['content']}'))
         .toList()
       ..sort((a, b) => b.start.compareTo(a.start));
     var updated = source;
@@ -1848,8 +1652,7 @@ class _EditorPageState extends State<EditorPage> {
 
   Future<void> checkCode() async {
     if (checkingRun) return;
-    analysisTimer?.cancel();
-    final generation = ++analysisGeneration;
+    final generation = inspectionTask.invalidate();
     setState(() => analyzing = true);
     await analyzeBuffer(generation);
     if (!mounted) return;
@@ -1866,25 +1669,21 @@ class _EditorPageState extends State<EditorPage> {
       if (file != currentFile) return;
     }
     final lines = editor.text.split('\n');
-    final line =
-        ((diagnostic['line'] as num).toInt() - 1).clamp(0, lines.length - 1);
+    final line = ((diagnostic['line'] as num).toInt() - 1).clamp(0, lines.length - 1);
     final column =
-        pythonColumnOffset(lines[line], (diagnostic['column'] as num).toInt())
-            .clamp(0, lines[line].length);
+        pythonColumnOffset(lines[line], (diagnostic['column'] as num).toInt()).clamp(0, lines[line].length);
     final visible = revealSourceLine(editor, line);
-    editor.selection =
-        CodeLineSelection.collapsed(index: visible, offset: column);
+    editor.selection = CodeLineSelection.collapsed(index: visible, offset: column);
     editorFocus.requestFocus();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
-        codeScroll.makeCenterIfInvisible(
-            CodeLinePosition(index: visible, offset: column));
+        codeScroll.makeCenterIfInvisible(CodeLinePosition(index: visible, offset: column));
       }
     });
   }
 
   Widget codeCheckBar() => InspectionBadge(
-      diagnostics: diagnostics.where((d) => d['file'] == currentFile).toList(),
+      diagnostics: fileDiagnostics,
       busy: analyzing || checkingRun,
       failure: analysisFailure,
       onOpen: checkCode,
@@ -1903,20 +1702,17 @@ class _EditorPageState extends State<EditorPage> {
     if (!mounted) return;
     sessionLog.record('editor_error');
     setState(() => status = message);
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
   }
 
-  Future<void> setSourceEncoding(
-      EditorDocument document, String encoding) async {
+  Future<void> setSourceEncoding(EditorDocument document, String encoding) async {
     if (!editorWritable || editor.isComposing || currentFile != document.path) {
       return;
     }
     final before = document.controller.text;
     final previous = document.format;
     try {
-      final converted =
-          await PythonSourceFile.convert(before, encoding, semantics);
+      final converted = await PythonSourceFile.convert(before, encoding, semantics);
       if (!mounted ||
           documents[currentFile] != document ||
           document.controller.text != before ||
@@ -1933,13 +1729,9 @@ class _EditorPageState extends State<EditorPage> {
         editor.selectAll();
         editor.replaceSelection(converted);
         goToSource(
-            line >= headerLine
-                ? line + newLines.length - oldLines.length
-                : line,
-            selection.extentOffset);
+            line >= headerLine ? line + newLines.length - oldLines.length : line, selection.extentOffset);
       }
-      setState(() => document.format =
-          (lineEnding: previous.lineEnding, encoding: encoding));
+      setState(() => document.format = (lineEnding: previous.lineEnding, encoding: encoding));
     } catch (error) {
       if (mounted && documents[currentFile] == document) {
         reportError('无法转换文件编码：$error');
@@ -1951,8 +1743,7 @@ class _EditorPageState extends State<EditorPage> {
           menuChildren: [
             Padding(
                 padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
-                child: Text('Python 运行环境',
-                    style: TextStyle(fontSize: 12, color: muted))),
+                child: Text('Python 运行环境', style: TextStyle(fontSize: 12, color: muted))),
             const Divider(height: 1),
             ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 390, minWidth: 240),
@@ -1961,8 +1752,7 @@ class _EditorPageState extends State<EditorPage> {
                     child: FutureBuilder(
                         future: pythonDetails,
                         builder: (_, snapshot) {
-                          if (snapshot.connectionState !=
-                              ConnectionState.done) {
+                          if (snapshot.connectionState != ConnectionState.done) {
                             return const Text('正在检测 Python…');
                           }
                           final details = snapshot.data;
@@ -1974,34 +1764,26 @@ class _EditorPageState extends State<EditorPage> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Row(children: [
-                                  const Icon(Icons.check,
-                                      size: 15, color: accent),
+                                  const Icon(Icons.check, size: 15, color: accent),
                                   const SizedBox(width: 8),
                                   Text('Python ${details.version}')
                                 ]),
                                 const SizedBox(height: 10),
-                                const Text('可执行文件',
-                                    style:
-                                        TextStyle(fontSize: 12, color: muted)),
+                                const Text('可执行文件', style: TextStyle(fontSize: 12, color: muted)),
                                 const SizedBox(height: 3),
-                                SelectableText(details.executable,
-                                    style: const TextStyle(fontSize: 12))
+                                SelectableText(details.executable, style: const TextStyle(fontSize: 12))
                               ]);
                         }))),
           ],
           builder: (_, controller, __) => Tooltip(
               message: '查看 Python 运行环境',
               child: TextButton(
-                  onPressed: () => controller.isOpen
-                      ? controller.close()
-                      : controller.open(),
-                  style: TextButton.styleFrom(
-                      padding: EdgeInsets.zero, minimumSize: const Size(0, 30)),
+                  onPressed: () => controller.isOpen ? controller.close() : controller.open(),
+                  style: TextButton.styleFrom(padding: EdgeInsets.zero, minimumSize: const Size(0, 30)),
                   child: FutureBuilder(
                       future: pythonDetails,
                       builder: (_, snapshot) {
-                        final version =
-                            snapshot.data?.version.split('.').take(2).join('.');
+                        final version = snapshot.data?.version.split('.').take(2).join('.');
                         return label(version != null
                             ? 'Python $version'
                             : snapshot.connectionState == ConnectionState.done
@@ -2026,11 +1808,9 @@ class _EditorPageState extends State<EditorPage> {
     final toolWindowsVisible = showLearningAi ||
         showConsole ||
         (blueprintMode ? showExecution && showVariableChanges : showProblems);
-    Widget label(String text) => Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 7),
-        child: Text(text, style: labelStyle));
-    Widget item<T>(T value, String name, T selected) =>
-        Row(mainAxisSize: MainAxisSize.min, children: [
+    Widget label(String text) =>
+        Padding(padding: const EdgeInsets.symmetric(horizontal: 7), child: Text(text, style: labelStyle));
+    Widget item<T>(T value, String name, T selected) => Row(mainAxisSize: MainAxisSize.min, children: [
           Icon(value == selected ? Icons.check : null, size: 16),
           const SizedBox(width: 7),
           Text(name),
@@ -2039,19 +1819,15 @@ class _EditorPageState extends State<EditorPage> {
       Tooltip(
           message: '转到行列',
           child: TextButton(
-              onPressed: currentFile != null && editorTabActive
-                  ? goToLineDialog
-                  : null,
-              style: TextButton.styleFrom(
-                  padding: EdgeInsets.zero, minimumSize: const Size(0, 30)),
+              onPressed: currentFile != null && editorTabActive ? goToLineDialog : null,
+              style: TextButton.styleFrom(padding: EdgeInsets.zero, minimumSize: const Size(0, 30)),
               child: label(caretLocation))),
       PopupMenuButton<TextLineBreak>(
           tooltip: '选择换行符',
           enabled: canChangeFormat,
           onSelected: (ending) {
             if (documents[currentFile] != document || !editorWritable) return;
-            setState(() => document!.format =
-                (lineEnding: ending, encoding: document.format.encoding));
+            setState(() => document!.format = (lineEnding: ending, encoding: document.format.encoding));
           },
           itemBuilder: (_) => [
                 for (final entry in const {
@@ -2059,9 +1835,7 @@ class _EditorPageState extends State<EditorPage> {
                   TextLineBreak.crlf: 'CRLF（Windows）',
                   TextLineBreak.cr: 'CR（旧版 Mac）'
                 }.entries)
-                  IdeMenuItem(
-                      value: entry.key,
-                      child: item(entry.key, entry.value, format.lineEnding)),
+                  IdeMenuItem(value: entry.key, child: item(entry.key, entry.value, format.lineEnding)),
               ],
           child: label(format.lineEnding.name.toUpperCase())),
       PopupMenuButton<String>(
@@ -2070,13 +1844,10 @@ class _EditorPageState extends State<EditorPage> {
           onSelected: (encoding) => setSourceEncoding(document!, encoding),
           itemBuilder: (_) => [
                 for (final entry in sourceEncodings.entries)
-                  IdeMenuItem(
-                      value: entry.key,
-                      child: item(entry.key, entry.value, format.encoding)),
+                  IdeMenuItem(value: entry.key, child: item(entry.key, entry.value, format.encoding)),
               ],
           child: label(encodingLabel(format.encoding))),
-      ib('save', dirty ? '保存当前文件（有未保存修改）' : '保存当前文件',
-          editorWritable ? () => save() : null,
+      ib('save', dirty ? '保存当前文件（有未保存修改）' : '保存当前文件', editorWritable ? () => save() : null,
           size: 15, extent: 29, selected: dirty),
       PopupMenuButton<int>(
           tooltip: '设置缩进宽度',
@@ -2084,15 +1855,11 @@ class _EditorPageState extends State<EditorPage> {
           onSelected: (size) => editor.setIndentSize(size),
           itemBuilder: (_) => [
                 for (final size in [2, 4, 8])
-                  IdeMenuItem(
-                      value: size,
-                      child:
-                          item(size, '$size 个空格', editor.options.indentSize)),
+                  IdeMenuItem(value: size, child: item(size, '$size 个空格', editor.options.indentSize)),
               ],
           child: label('${editor.options.indentSize} 个空格')),
       pythonEnvironmentControl(label),
-      ib('hide', '隐藏工具窗口', toolWindowsVisible ? hideToolWindows : null,
-          extent: 28),
+      ib('hide', '隐藏工具窗口', toolWindowsVisible ? hideToolWindows : null, extent: 28),
     ]);
     return SizedBox(
         height: 30,
@@ -2108,8 +1875,10 @@ class _EditorPageState extends State<EditorPage> {
             const SizedBox(width: 12),
             ideIcon('module', size: 13),
             const SizedBox(width: 5),
-            Text(project == null ? 'Python' : p.basename(project!),
-                style: const TextStyle(fontSize: 13)),
+            ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: size.maxWidth * .18),
+                child: Text(project == null ? 'Python' : p.basename(project!),
+                    maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13))),
             const SizedBox(width: 7),
             ideIcon('chevronRight', size: 14),
             const SizedBox(width: 7),
@@ -2146,10 +1915,7 @@ class _EditorPageState extends State<EditorPage> {
       return false;
     }
     if (!saveAs && (original?.readOnly ?? false)) return true;
-    if (!saveAs &&
-        original != null &&
-        !original.dirty &&
-        File(original.path).existsSync()) {
+    if (!saveAs && original != null && !original.dirty && File(original.path).existsSync()) {
       return true;
     }
     final completion = Completer<void>();
@@ -2159,14 +1925,11 @@ class _EditorPageState extends State<EditorPage> {
     try {
       var path = saveAs ? null : previousPath;
       path ??= await FilePicker.platform.saveFile(
-          dialogTitle: '保存 Python 文件',
-          fileName:
-              previousPath == null ? 'main.py' : p.basename(previousPath));
+          dialogTitle: '保存 Python 文件', fileName: previousPath == null ? 'main.py' : p.basename(previousPath));
       if (path == null) return false;
       if (p.extension(path).toLowerCase() != '.py') path += '.py';
       final targetPath = File(path).absolute.path;
-      if (targetPath != previousPath &&
-          (documents[targetPath]?.dirty ?? false)) {
+      if (targetPath != previousPath && (documents[targetPath]?.dirty ?? false)) {
         reportError('目标文件已有未保存的修改，请先保存或关闭该标签页。');
         return false;
       }
@@ -2178,8 +1941,8 @@ class _EditorPageState extends State<EditorPage> {
       if (!mounted) return true;
       if (targetPath != previousPath) {
         final replacement = documents[targetPath];
-        final saved = EditorDocument(targetPath, text,
-            format: format, indentSize: savingEditor.options.indentSize);
+        final saved =
+            EditorDocument(targetPath, text, format: format, indentSize: savingEditor.options.indentSize);
         documents[targetPath] = saved;
         if (identical(editor, savingEditor) || currentFile == targetPath) {
           activateDocument(saved);
@@ -2206,8 +1969,7 @@ class _EditorPageState extends State<EditorPage> {
           p.isWithin(project!, targetPath) &&
           !p.split(p.relative(targetPath, from: project)).any(excludedProjectName) &&
           !files.any((file) => p.equals(file.absolute.path, targetPath))) {
-        setState(() => files = [...files, File(targetPath)]
-          ..sort((a, b) => a.path.compareTo(b.path)));
+        setState(() => files = [...files, File(targetPath)]..sort((a, b) => a.path.compareTo(b.path)));
       }
       return true;
     } catch (e) {
@@ -2215,8 +1977,7 @@ class _EditorPageState extends State<EditorPage> {
       reportError('保存失败：$e');
       return false;
     } finally {
-      sessionLog.record('file_save',
-          {'result': result, 'duration_ms': elapsed.elapsedMilliseconds});
+      sessionLog.record('file_save', {'result': result, 'duration_ms': elapsed.elapsedMilliseconds});
       _saveInFlight = null;
       completion.complete();
     }
@@ -2250,28 +2011,46 @@ class _EditorPageState extends State<EditorPage> {
 
   Future<bool> leaveFile() async {
     if (!dirty) return true;
-    final action = await showDialog<String>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-              title: const Text('保存当前修改？'),
-              content: const Text('切换文件前可以保存当前代码。'),
-              actions: [
-                TextButton(
-                    onPressed: () => Navigator.pop(ctx, 'cancel'),
-                    child: const Text('取消')),
-                TextButton(
-                    onPressed: () => Navigator.pop(ctx, 'discard'),
-                    child: const Text('放弃修改')),
-                FilledButton(
-                    onPressed: () => Navigator.pop(ctx, 'save'),
-                    child: const Text('保存'))
-              ],
-            ));
-    return action == 'discard' || (action == 'save' && await save());
+    return confirmSaveChanges(
+      title: '保存当前修改？',
+      message: '切换文件前可以保存当前代码。',
+      saveLabel: '保存',
+      saveChanges: save,
+    );
   }
 
-  Future<void> openFile(File file,
-      {bool updateEntry = true, bool preserveProject = false}) async {
+  Future<bool> confirmSaveChanges({
+    required String title,
+    required String message,
+    required String saveLabel,
+    required Future<bool> Function() saveChanges,
+  }) async {
+    final action = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        scrollable: true,
+        title: Text(title),
+        content: Text(message),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'cancel'),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'discard'),
+            child: const Text('放弃修改', style: TextStyle(color: Color(0xfff1ac9e))),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, 'save'),
+            child: Text(saveLabel),
+          ),
+        ],
+      ),
+    );
+    return action == 'discard' || (action == 'save' && await saveChanges());
+  }
+
+  Future<void> openFile(File file, {bool updateEntry = true, bool preserveProject = false}) async {
     if (!mounted) return;
     if (chatTabOpen) setState(() => chatTabSelected = false);
     final path = file.absolute.path;
@@ -2304,15 +2083,13 @@ class _EditorPageState extends State<EditorPage> {
       result = 'failed';
       if (token == fileLoadToken) reportError('无法打开文件：$error');
     } finally {
-      sessionLog.record('file_open',
-          {'result': result, 'duration_ms': elapsed.elapsedMilliseconds});
+      sessionLog.record('file_open', {'result': result, 'duration_ms': elapsed.elapsedMilliseconds});
       if (mounted && token == fileLoadToken) setState(() => fileBusy = false);
     }
   }
 
   bool excludedProjectName(String name) =>
-      name.startsWith('.') ||
-      const ['__pycache__', 'venv', 'node_modules'].contains(name);
+      name.startsWith('.') || const ['__pycache__', 'venv', 'node_modules'].contains(name);
 
   Future<void> refreshFiles() async {
     final root = project;
@@ -2339,10 +2116,7 @@ class _EditorPageState extends State<EditorPage> {
       if (!active()) return;
       // A macOS file picker may grant the file without granting its parent.
       if (Platform.isMacOS && const [1, 13].contains(error.osError?.errorCode)) {
-        setState(() => files = documents.keys
-            .where((path) => p.isWithin(root, path))
-            .map(File.new)
-            .toList());
+        setState(() => files = documents.keys.where((path) => p.isWithin(root, path)).map(File.new).toList());
       } else {
         reportError('读取项目失败：$error');
       }
@@ -2353,8 +2127,7 @@ class _EditorPageState extends State<EditorPage> {
 
   Future<void> pickProject() async {
     if (!await confirmWorkspaceClose() || !mounted) return;
-    final folder =
-        await FilePicker.platform.getDirectoryPath(dialogTitle: '打开学习项目');
+    final folder = await FilePicker.platform.getDirectoryPath(dialogTitle: '打开学习项目');
     if (folder == null) return;
     await enterProject(folder);
   }
@@ -2383,8 +2156,7 @@ class _EditorPageState extends State<EditorPage> {
     await refreshFiles();
     if (!mounted || project != folder || currentFile != null) return;
     if (files.isNotEmpty) {
-      await openFile(files.firstWhere((f) => p.basename(f.path) == 'main.py',
-          orElse: () => files.first));
+      await openFile(files.firstWhere((f) => p.basename(f.path) == 'main.py', orElse: () => files.first));
     } else {
       _loading = true;
       editor.text = '';
@@ -2392,15 +2164,12 @@ class _EditorPageState extends State<EditorPage> {
     }
   }
 
-  Future<List<Map<String, dynamic>>> checkRunProject(
-      String entry, String project) async {
+  Future<List<Map<String, dynamic>>> checkRunProject(String entry, String project) async {
     final root = p.normalize(p.absolute(project));
-    final resolvedRoot = await Directory(root)
-        .resolveSymbolicLinks()
-        .onError<FileSystemException>((_, __) => root);
+    final resolvedRoot =
+        await Directory(root).resolveSymbolicLinks().onError<FileSystemException>((_, __) => root);
     bool isProjectPath(String path, String parent) =>
-        p.isWithin(parent, path) &&
-        !p.split(p.relative(path, from: parent)).any(excludedProjectName);
+        p.isWithin(parent, path) && !p.split(p.relative(path, from: parent)).any(excludedProjectName);
 
     // Read with the editor's file access, and let CPython discover imports.
     final visited = <String>{};
@@ -2419,16 +2188,14 @@ class _EditorPageState extends State<EditorPage> {
             final resolved = await File(path).resolveSymbolicLinks();
             if (!isProjectPath(resolved, resolvedRoot)) continue;
           }
-          batch[path] =
-              (await PythonSourceFile.read(File(path), semantics)).text;
+          batch[path] = (await PythonSourceFile.read(File(path), semantics)).text;
         } catch (error) {
           errors[path] = '无法读取运行源码：$error';
         }
       }
       if (batch.isEmpty && errors.isEmpty) break;
       final result = await analysis.checkProject(batch, errors, root);
-      diagnostics.addAll((result['diagnostics'] as List)
-          .map((item) => Map<String, dynamic>.from(item)));
+      diagnostics.addAll((result['diagnostics'] as List).map((item) => Map<String, dynamic>.from(item)));
       pending = (result['dependencies'] as List)
           .cast<String>()
           .map(p.normalize)
@@ -2457,8 +2224,7 @@ class _EditorPageState extends State<EditorPage> {
         sessionLog.finishRun('missing_entry');
         return;
       }
-      analysisTimer?.cancel();
-      analysisGeneration++;
+      inspectionTask.invalidate();
       setState(() {
         analyzing = false;
         status = '运行前检查中…';
@@ -2470,9 +2236,7 @@ class _EditorPageState extends State<EditorPage> {
       try {
         final found = await checkRunProject(checkedEntry, checkedProject);
         if (!mounted) return;
-        if (entry != checkedEntry ||
-            project != checkedProject ||
-            editor.text != checkedBuffer) {
+        if (entry != checkedEntry || project != checkedProject || editor.text != checkedBuffer) {
           sessionLog.finishRun('source_changed');
           setState(() => status = '代码或入口已改变，请重新运行以检查最新内容');
           return;
@@ -2484,8 +2248,11 @@ class _EditorPageState extends State<EditorPage> {
         });
         final errors = found.where((d) => d['severity'] == 'error').toList();
         if (errors.isNotEmpty) {
-          sessionLog.finishRun('preflight_rejected', {'error_count': errors.length,
-            'preflight_ms': preflight.elapsedMilliseconds});
+          sessionLog.finishRun('preflight_rejected', {
+            'error_count': errors.length,
+            if (errors.first['line'] is int) 'line': errors.first['line'],
+            'preflight_ms': preflight.elapsedMilliseconds
+          });
           setState(() {
             openProblems();
             status = '运行前检查未通过 · ${errors.length} 个错误，尚未执行代码';
@@ -2499,8 +2266,7 @@ class _EditorPageState extends State<EditorPage> {
           }
           return;
         }
-        sessionLog.record('run_check_passed',
-            {'duration_ms': preflight.elapsedMilliseconds});
+        sessionLog.record('run_check_passed', {'duration_ms': preflight.elapsedMilliseconds});
       } catch (e) {
         sessionLog.finishRun(e is TimeoutException ? 'timeout' : 'preflight_failed',
             {'stage': 'preflight', 'preflight_ms': preflight.elapsedMilliseconds});
@@ -2543,8 +2309,8 @@ class _EditorPageState extends State<EditorPage> {
         await runtime.start(entry!, project!, demo: visual, runId: sessionLog.runId);
         if (visual && running) sessionLog.detail('waiting_for_step', {});
       } catch (e) {
-        sessionLog.finishRun(e is TimeoutException ? 'timeout' : 'worker_start_failed',
-            {'stage': 'worker_start'});
+        sessionLog
+            .finishRun(e is TimeoutException ? 'timeout' : 'worker_start_failed', {'stage': 'worker_start'});
         if (!mounted) return;
         setState(() {
           running = false;
@@ -2574,21 +2340,13 @@ class _EditorPageState extends State<EditorPage> {
     });
   }
 
-  bool get canAdvanceDemo =>
-      running &&
-      demo &&
-      !pendingDemoStep &&
-      prompt == null &&
-      events.isNotEmpty;
+  bool get canAdvanceDemo => running && demo && !pendingDemoStep && prompt == null && events.isNotEmpty;
 
   void move(int direction) {
     if (!blueprintMode || !showExecution) return;
-    final index = direction < 0
-        ? recording.stopInsertionIndex(cursor - 1) - 1
-        : recording.stopInsertionIndex(cursor);
-    final target = index >= 0 && index < playbackStops.length
-        ? playbackStops[index]
-        : null;
+    final index =
+        direction < 0 ? recording.stopInsertionIndex(cursor - 1) - 1 : recording.stopInsertionIndex(cursor);
+    final target = index >= 0 && index < playbackStops.length ? playbackStops[index] : null;
     if (target != null) {
       seek(target, keepPlaying: playing);
     } else if (direction > 0 && canAdvanceDemo) {
@@ -2645,11 +2403,13 @@ class _EditorPageState extends State<EditorPage> {
     });
   }
 
-  Future<void> exportLogs() async {
+  Future<bool?> exportLogs() async {
     try {
       final now = DateTime.now().toIso8601String();
       final stamp = '${now.substring(0, 10)}-${now.substring(11, 19)}'
-          .replaceAll(':', '').replaceFirst('-', '').replaceFirst('-', '');
+          .replaceAll(':', '')
+          .replaceFirst('-', '')
+          .replaceFirst('-', '');
       final mobile = Platform.isAndroid || Platform.isIOS;
       final path = await FilePicker.platform.saveFile(
           dialogTitle: '导出日志',
@@ -2657,7 +2417,7 @@ class _EditorPageState extends State<EditorPage> {
           type: FileType.custom,
           allowedExtensions: const ['zip'],
           bytes: mobile ? await sessionLog.export() : null);
-      if (path == null) return;
+      if (path == null) return null;
       if (!mobile) {
         final bytes = await sessionLog.export();
         if (Platform.isMacOS) {
@@ -2665,8 +2425,7 @@ class _EditorPageState extends State<EditorPage> {
               .invokeMethod<void>('write', {'path': path, 'data': bytes});
         } else {
           final target = path.toLowerCase().endsWith('.zip') ? path : '$path.zip';
-          final staging =
-              await Directory(p.dirname(target)).createTemp('.pyvis-log-');
+          final staging = await Directory(p.dirname(target)).createTemp('.pyvis-log-');
           try {
             final file = File(p.join(staging.path, 'export.zip'));
             await file.writeAsBytes(bytes, flush: true);
@@ -2676,19 +2435,17 @@ class _EditorPageState extends State<EditorPage> {
           }
         }
       }
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('日志已导出')));
-      }
-    } catch (e) {
-      if (mounted) reportError('导出日志失败：$e');
+      sessionLog.record('logs_exported');
+      return true;
+    } catch (_) {
+      sessionLog.record('log_export_failed');
+      return false;
     }
   }
 
   Future<void> exportTrace() async {
     try {
-      final path = await FilePicker.platform
-          .saveFile(dialogTitle: '保存执行记录', fileName: 'learning.trace.json');
+      final path = await FilePicker.platform.saveFile(dialogTitle: '保存执行记录', fileName: 'learning.trace.json');
       if (path == null) return;
       await File(path).writeAsString(jsonEncode({
         ...recording.compactArchive,
@@ -2706,8 +2463,7 @@ class _EditorPageState extends State<EditorPage> {
     if (importingTrace) return;
     importingTrace = true;
     try {
-      final pick = await FilePicker.platform
-          .pickFiles(type: FileType.custom, allowedExtensions: ['json']);
+      final pick = await FilePicker.platform.pickFiles(type: FileType.custom, allowedExtensions: ['json']);
       if (!mounted || pick == null) return;
       final path = pick.files.single.path;
       if (path == null) throw const FormatException('无法读取所选文件');
@@ -2731,8 +2487,7 @@ class _EditorPageState extends State<EditorPage> {
     } catch (e) {
       if (mounted) {
         final message = e is FormatException ? e.message : e.toString();
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('无法打开记录：$message')));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('无法打开记录：$message')));
       }
     } finally {
       importingTrace = false;
@@ -2740,18 +2495,11 @@ class _EditorPageState extends State<EditorPage> {
   }
 
   Widget action(IconData icon, String label, VoidCallback? callback) =>
-      TextButton.icon(
-          onPressed: callback, icon: Icon(icon, size: 17), label: Text(label));
+      TextButton.icon(onPressed: callback, icon: Icon(icon, size: 17), label: Text(label));
 
   Widget ib(String icon, String label, VoidCallback? callback,
           {double size = 16, double extent = 30, bool selected = false}) =>
-      IdeButton(
-          icon: icon,
-          tooltip: label,
-          onTap: callback,
-          size: size,
-          extent: extent,
-          selected: selected);
+      IdeButton(icon: icon, tooltip: label, onTap: callback, size: size, extent: extent, selected: selected);
 
   Widget rail(bool left) => SizedBox(
       width: 40,
@@ -2762,15 +2510,13 @@ class _EditorPageState extends State<EditorPage> {
               size: 20, extent: 32, selected: showProject),
           const SizedBox(height: 16),
         ],
-        ib(left ? 'structure' : 'packages', left ? '结构' : '学习提问',
-            left ? null : toggleLearningAi,
+        ib(left ? 'structure' : 'packages', left ? '结构' : '学习提问', left ? null : toggleLearningAi,
             size: 20, extent: 32, selected: !left && showLearningAi),
         const SizedBox(height: 10),
         ib('more', '更多工具窗口', null, size: 20, extent: 32),
         const Spacer(),
         if (left) ...[
-          ib('terminal', '控制台', toggleConsole,
-              size: 20, extent: 32, selected: showConsole),
+          ib('terminal', '控制台', toggleConsole, size: 20, extent: 32, selected: showConsole),
           const SizedBox(height: 8),
           ib('problems', '问题', () => setState(openProblems),
               size: 20, extent: 32, selected: !blueprintMode && showProblems),
@@ -2802,13 +2548,10 @@ class _EditorPageState extends State<EditorPage> {
       constraints: const BoxConstraints(minWidth: 220, maxWidth: 380),
       onSelected: (action) => action(),
       itemBuilder: (_) => [
-            IdeMenuItem(
-                value: createProject,
-                child: const IdeMenuLabel('新建项目…', icon: 'add')),
+            IdeMenuItem(value: createProject, child: const IdeMenuLabel('新建项目…', icon: 'add')),
             const PopupMenuDivider(),
             IdeMenuItem<VoidCallback>(
-                enabled: false,
-                child: Text(recentProjects.isEmpty ? '暂无最近项目' : '最近项目')),
+                enabled: false, child: Text(recentProjects.isEmpty ? '暂无最近项目' : '最近项目')),
             for (final folder in recentProjects)
               IdeMenuItem<VoidCallback>(
                   value: () => openRecentProject(folder),
@@ -2817,15 +2560,13 @@ class _EditorPageState extends State<EditorPage> {
                       mainAxisAlignment: MainAxisAlignment.center,
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        IdeMenuLabel(p.basename(folder),
-                            icon: folder == project ? 'module' : 'folder'),
+                        IdeMenuLabel(p.basename(folder), icon: folder == project ? 'module' : 'folder'),
                         Padding(
                             padding: const EdgeInsets.only(left: 24, top: 3),
                             child: Text(folder,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                    fontSize: 11, color: muted))),
+                                style: const TextStyle(fontSize: 11, color: muted))),
                       ])),
           ],
       child: Padding(
@@ -2833,21 +2574,55 @@ class _EditorPageState extends State<EditorPage> {
           child: Row(mainAxisSize: MainAxisSize.min, children: [
             Flexible(
                 child: Text(project == null ? 'Python' : p.basename(project!),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 14))),
+                    maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14))),
             const SizedBox(width: 6),
             ideIcon('chevronDown', size: 12),
           ])));
 
-  Widget mainToolbar(bool narrow) => SizedBox(
-      width: double.infinity,
-      height: 42,
+  Widget workspaceToolbar(bool narrow) {
+    final mac = macKeys && !narrow;
+    final edge = welcome ? 14.0 : 8.0;
+    final leading = welcome ? const _WelcomeBrand() : toolbarWorkspace(!narrow);
+    return SizedBox(
+      height: mac || welcome || narrow ? 42 : 48,
       child: Row(children: [
-        SizedBox(width: macKeys ? 92 : 12),
-        Expanded(child: toolbarWorkspace(!narrow)),
-        toolbarActions(narrow),
-      ]));
+        Expanded(
+            child: mac
+                ? ValueListenableBuilder<double?>(
+                    valueListenable: _macInset,
+                    child: welcome
+                        ? Align(alignment: Alignment.centerLeft, child: RepaintBoundary(child: leading))
+                        : RepaintBoundary(child: leading),
+                    builder: (context, inset, child) {
+                      final left = inset == 0 ? edge : inset ?? 92.0;
+                      // AppKit already animates the window. Keep the brand at
+                      // its final offset in every frame of that transition.
+                      if (welcome) {
+                        return Padding(padding: EdgeInsets.only(left: left), child: child);
+                      }
+                      return TweenAnimationBuilder<double>(
+                        tween: Tween(end: left),
+                        curve: Curves.easeOutCubic,
+                        duration: MediaQuery.disableAnimationsOf(context)
+                            ? Duration.zero
+                            : const Duration(milliseconds: 300),
+                        builder: (_, x, content) => Transform.translate(offset: Offset(x, 0), child: content),
+                        child: Padding(padding: const EdgeInsets.only(right: 92), child: child),
+                      );
+                    })
+                : Padding(padding: EdgeInsets.only(left: edge), child: leading)),
+        if (welcome) ...[
+          if (MediaQuery.sizeOf(context).width < 700) ...[
+            ib('project', '项目', pickProject, extent: 38, size: 18),
+            ib('packages', '学习提问', toggleLearningAi, extent: 38, size: 18, selected: showLearningAi),
+          ],
+          ib('settings', '设置', openEditorSettings),
+          const SizedBox(width: 10)
+        ] else
+          toolbarActions(narrow),
+      ]),
+    );
+  }
 
   Widget toolbarWorkspace(bool showModes, {bool inTitleBar = false}) => Row(
         mainAxisSize: inTitleBar ? MainAxisSize.min : MainAxisSize.max,
@@ -2866,7 +2641,7 @@ class _EditorPageState extends State<EditorPage> {
           Flexible(child: projectMenu()),
           if (showModes) ...[
             SizedBox(width: inTitleBar ? 8 : 18),
-            workspaceSelection(),
+            Flexible(flex: 2, child: FittedBox(fit: BoxFit.scaleDown, child: workspaceSelection())),
           ],
         ],
       );
@@ -2876,27 +2651,38 @@ class _EditorPageState extends State<EditorPage> {
     if (mounted && currentFile == path) setState(() => entry = path);
   }
 
-  List<Widget> runToolbarButtons() => [
-        ib('run', '直接运行', running || checkingRun ? null : () => run(false),
-            extent: 34, size: 20),
-        ib('debug', '演示运行', running || checkingRun ? null : () => run(true),
-            extent: 34, size: 20),
+  List<Widget> runToolbarButtons({bool labeled = false}) => [
+        if (!labeled)
+          ib('run', '直接运行', running || checkingRun ? null : () => run(false), extent: 34, size: 20),
+        if (labeled) ...[
+          const SizedBox(width: 4),
+          Tooltip(
+              message: '直接运行',
+              child: FilledButton.icon(
+                  onPressed: running || checkingRun ? null : () => run(false),
+                  style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xff204536),
+                      foregroundColor: const Color(0xff86e5b4),
+                      iconColor: const Color(0xff86e5b4),
+                      minimumSize: const Size(76, 38),
+                      padding: const EdgeInsets.symmetric(horizontal: 10)),
+                  icon: const Icon(Icons.play_arrow_rounded, size: 19),
+                  label: const Text('运行'))),
+          const SizedBox(width: 4),
+        ],
+        ib('debug', '演示运行', running || checkingRun ? null : () => run(true), extent: 34, size: 20),
         if (running) ib('stop', '停止运行', stopRun, extent: 34),
       ];
 
   Widget toolbarActions(bool narrow, {bool inTitleBar = false}) {
-    Widget menuButton(Widget button) =>
-        inTitleBar ? SizedBox(width: 32, child: button) : button;
+    Widget menuButton(Widget button) => inTitleBar ? SizedBox(width: 32, child: button) : button;
 
     return Row(mainAxisSize: MainAxisSize.min, children: [
       if (!narrow)
         ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: inTitleBar ? 100 : 160),
-            child: Text(
-                entry == currentFile ? '当前文件' : p.basename(entry ?? '当前文件'),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 14))),
+            constraints: BoxConstraints(maxWidth: inTitleBar ? 100 : 128),
+            child: Text(entry == currentFile ? '当前文件' : p.basename(entry ?? '当前文件'),
+                maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14))),
       menuButton(PopupMenuButton<String>(
           tooltip: '打开文件并设为运行入口',
           padding: EdgeInsets.zero,
@@ -2904,203 +2690,109 @@ class _EditorPageState extends State<EditorPage> {
           onSelected: selectRunEntry,
           itemBuilder: (_) => [
                 for (final file in files)
-                  IdeMenuItem(
-                      value: file.path,
-                      child: Text(p.relative(file.path, from: project))),
+                  IdeMenuItem(value: file.path, child: Text(p.relative(file.path, from: project))),
               ])),
-      ...runToolbarButtons(),
-      menuButton(PopupMenuButton<String>(
+      ...runToolbarButtons(labeled: !narrow && !inTitleBar),
+      menuButton(PopupMenuButton<VoidCallback>(
           tooltip: '更多操作',
           padding: EdgeInsets.zero,
           icon: ideIcon('more', size: 20),
-          onSelected: (v) {
-            if (v == 'welcome') returnToWelcome();
-            if (v == 'save') save();
-            if (v == 'saveAs') save(saveAs: true);
-            if (v == 'new') createFile();
-            if (v == 'open') openPythonFile();
-            if (v == 'project') pickProject();
-            if (v == 'export') exportTrace();
-            if (v == 'import') importTrace();
-            if (v == 'check') checkCode();
-            if (v == 'settings') openEditorSettings();
-            if (v == 'about') openAbout();
-          },
+          onSelected: (action) => action(),
           itemBuilder: (_) => [
-                const IdeMenuItem(
-                    value: 'welcome',
-                    child: IdeMenuLabel('欢迎页', icon: 'module')),
-                const IdeMenuItem(
-                    value: 'new',
-                    child: IdeMenuLabel('新建 Python 文件', icon: 'python')),
-                const IdeMenuItem(
-                    value: 'open',
-                    child: IdeMenuLabel('打开 Python 文件…', icon: 'open')),
-                const IdeMenuItem(
-                    value: 'project',
-                    child: IdeMenuLabel('打开项目…', icon: 'folder')),
+                toolbarMenuItem('欢迎页', returnToWelcome, icon: 'module'),
+                toolbarMenuItem('新建 Python 文件', createFile, icon: 'python'),
+                toolbarMenuItem('打开 Python 文件…', openPythonFile, icon: 'open'),
+                toolbarMenuItem('打开项目…', pickProject, icon: 'folder'),
                 const PopupMenuDivider(height: 9),
-                IdeMenuItem(
-                    value: 'save',
-                    child: IdeMenuLabel('保存',
-                        icon: 'save', shortcut: macKeys ? '⌘S' : 'Ctrl+S')),
-                const IdeMenuItem(value: 'saveAs', child: IdeMenuLabel('另存为…')),
+                toolbarMenuItem('保存', save, icon: 'save', shortcut: macKeys ? '⌘S' : 'Ctrl+S'),
+                toolbarMenuItem('另存为…', () => save(saveAs: true)),
                 const PopupMenuDivider(height: 9),
-                const IdeMenuItem(
-                    value: 'check',
-                    child: IdeMenuLabel('检查代码', icon: 'problems')),
-                const IdeMenuItem(
-                    value: 'export', child: IdeMenuLabel('保存执行记录')),
-                const IdeMenuItem(
-                    value: 'import', child: IdeMenuLabel('打开执行记录')),
+                toolbarMenuItem('检查代码', checkCode, icon: 'problems'),
+                toolbarMenuItem('保存执行记录', exportTrace),
+                toolbarMenuItem('打开执行记录', importTrace),
                 const PopupMenuDivider(height: 9),
-                IdeMenuItem(
-                    value: 'settings',
-                    child: IdeMenuLabel('设置…',
-                        icon: 'settings',
-                        shortcut: macKeys ? '⌘,' : 'Ctrl+Alt+S')),
-                const IdeMenuItem(
-                    value: 'about', child: IdeMenuLabel('关于 Pyvis'))
+                toolbarMenuItem('设置…', openEditorSettings,
+                    icon: 'settings', shortcut: macKeys ? '⌘,' : 'Ctrl+Alt+S'),
+                toolbarMenuItem('关于 Pyvis', openAbout),
               ])),
       if (!narrow) ...[
-        SizedBox(width: inTitleBar ? 4 : 18),
+        if (!inTitleBar)
+          const SizedBox(height: 18, child: VerticalDivider(width: 24))
+        else
+          const SizedBox(width: 4),
         ib('open', '打开项目', pickProject, size: 20, extent: inTitleBar ? 32 : 40),
         ib('search', '查找', showSearch, size: 20, extent: inTitleBar ? 32 : 40),
         settingsMenu(),
         SizedBox(width: inTitleBar ? 4 : 10),
       ] else ...[
-        ib('terminal', '控制台', toggleConsole,
-            extent: 28, size: 18, selected: showConsole),
+        ib('terminal', '控制台', toggleConsole, extent: 28, size: 18, selected: showConsole),
         ib('open', '打开项目', pickProject, extent: 28, size: 20),
       ],
     ]);
   }
+
+  IdeMenuItem<VoidCallback> toolbarMenuItem(String title, VoidCallback action,
+          {String? icon, String? shortcut}) =>
+      IdeMenuItem(value: action, child: IdeMenuLabel(title, icon: icon, shortcut: shortcut));
 
   bool aboutOpen = false;
   Future<void> openAbout() async {
     if (aboutOpen) return;
     aboutOpen = true;
     try {
-      await showDialog<void>(
-          context: context,
-          builder: (_) => PyvisAboutDialog(python: pythonDetails));
+      await showDialog<void>(context: context, builder: (_) => PyvisAboutDialog(python: pythonDetails));
     } finally {
       aboutOpen = false;
     }
   }
 
-  List<Widget> editorSettingsMenuItems() => [
-        MenuItemButton(
-            leadingIcon: const SizedBox(width: 16),
-            onPressed: openLearningAi,
-            child: const Text('学习提问…')),
-        MenuItemButton(
-            leadingIcon: const SizedBox(width: 16),
-            onPressed: () => openEditorSettings(initialPage: 4),
-            child: const Text('模型 API 配置…')),
-        MenuItemButton(
-            leadingIcon: const SizedBox(width: 16),
-            onPressed: openEditorSettings,
-            trailingIcon: Text(macKeys ? '⌘,' : 'Ctrl+Alt+S',
-                style: const TextStyle(fontSize: 11, color: muted)),
-            child: const Text('设置…')),
-        const Divider(),
-        SubmenuButton(
-            leadingIcon: const SizedBox(width: 16),
-            menuChildren: [
-              MenuItemButton(
-                  leadingIcon: const SizedBox(width: 16),
-                  onPressed: () => openEditorSettings(initialPage: 0),
-                  child: const Text('字体…')),
-              SubmenuButton(
-                  leadingIcon: const SizedBox(width: 16),
-                  menuChildren: [
-                    MenuItemButton(
-                        leadingIcon: const SizedBox(width: 16),
-                        onPressed: () => openEditorSettings(initialPage: 1),
-                        child: const Text('软换行与代码缩略图…')),
-                    MenuItemButton(
-                        leadingIcon: const SizedBox(width: 16),
-                        onPressed: () => openEditorSettings(initialPage: 2),
-                        child: const Text('代码检查…')),
-                  ],
-                  child: const Text('常规')),
-              MenuItemButton(
-                  leadingIcon: const SizedBox(width: 16),
-                  onPressed: () => openEditorSettings(initialPage: 3),
-                  child: Text(Platform.isAndroid ? '触控操作…' : '键位…')),
-            ],
-            child: const Text('编辑器')),
-        SubmenuButton(
-            leadingIcon: const SizedBox(width: 16),
-            menuChildren: [
-              MenuItemButton(
-                  onPressed: () => setState(() => showProject = !showProject),
-                  leadingIcon: Icon(showProject ? Icons.check : null, size: 14),
-                  child: const Text('项目')),
-              MenuItemButton(
-                  onPressed: toggleConsole,
-                  leadingIcon: Icon(showConsole ? Icons.check : null, size: 14),
-                  child: const Text('控制台')),
-              MenuItemButton(
-                  leadingIcon: const SizedBox(width: 16),
-                  onPressed: () => setState(openProblems),
-                  child: const Text('问题')),
-            ],
-            child: const Text('工具窗口')),
-      ];
+  List<Widget> editorSettingsMenuItems() {
+    const space = SizedBox(width: 16);
+    Widget item(String label, VoidCallback action, {bool? checked, String? shortcut}) => MenuItemButton(
+        leadingIcon: checked == null ? space : Icon(checked ? Icons.check : null, size: 14),
+        trailingIcon:
+            shortcut == null ? null : Text(shortcut, style: const TextStyle(fontSize: 11, color: muted)),
+        onPressed: action,
+        child: Text(label));
+    Widget page(String label, int index) => item(label, () => openEditorSettings(initialPage: index));
+    Widget submenu(String label, List<Widget> children) =>
+        SubmenuButton(leadingIcon: space, menuChildren: children, child: Text(label));
+
+    return [
+      item('学习提问…', openLearningAi),
+      page('模型 API 配置…', 4),
+      page('日志与诊断…', 5),
+      item('设置…', openEditorSettings, shortcut: macKeys ? '⌘,' : 'Ctrl+Alt+S'),
+      const Divider(),
+      submenu('编辑器', [
+        page('字体…', 0),
+        submenu('常规', [page('软换行与代码缩略图…', 1), page('代码检查…', 2)]),
+        page(Platform.isAndroid ? '触控操作…' : '键位…', 3),
+      ]),
+      submenu('工具窗口', [
+        item('项目', () => setState(() => showProject = !showProject), checked: showProject),
+        item('控制台', toggleConsole, checked: showConsole),
+        item('问题', () => setState(openProblems)),
+      ]),
+    ];
+  }
 
   Widget settingsMenu() => MenuAnchor(
         menuChildren: editorSettingsMenuItems(),
-        builder: (context, controller, child) => ib('settings', '设置',
-            () => controller.isOpen ? controller.close() : controller.open(),
+        builder: (context, controller, child) => ib(
+            'settings', '设置', () => controller.isOpen ? controller.close() : controller.open(),
             size: 20, extent: 40),
       );
 
   Future<void> createProject() async {
-    var projectName = '';
-    final form = GlobalKey<FormState>();
-    final name = await showDialog<String>(
-        context: context,
-        builder: (context) => AlertDialog(
-                title: const Text('新建项目'),
-                content: Form(
-                    key: form,
-                    child: TextFormField(
-                        onChanged: (value) => projectName = value,
-                        autofocus: true,
-                        decoration: const InputDecoration(labelText: '项目名称'),
-                        validator: (value) {
-                          final name = value?.trim() ?? '';
-                          if (name.isEmpty) return '请输入项目名称';
-                          if (name == '.' ||
-                              name == '..' ||
-                              RegExp(r'[<>:"/\\|?*]').hasMatch(name) ||
-                              name.endsWith('.')) {
-                            return '请输入有效的文件夹名称';
-                          }
-                          return null;
-                        })),
-                actions: [
-                  TextButton(
-                      onPressed: () => Navigator.pop(context),
-                      child: const Text('取消')),
-                  TextButton(
-                      onPressed: () {
-                        if (form.currentState!.validate()) {
-                          Navigator.pop(context, projectName.trim());
-                        }
-                      },
-                      child: const Text('选择保存位置')),
-                ]));
+    final name =
+        await showDialog<String>(context: context, builder: (_) => const CreationDialog(project: true));
     if (name == null || !mounted) return;
-    final parent =
-        await FilePicker.platform.getDirectoryPath(dialogTitle: '选择项目的保存位置');
+    final parent = await FilePicker.platform.getDirectoryPath(dialogTitle: '选择项目的保存位置');
     if (parent == null || !mounted || !await confirmWorkspaceClose()) return;
     final folder = Directory(p.join(parent, name));
     try {
-      if (await FileSystemEntity.type(folder.path) !=
-          FileSystemEntityType.notFound) {
+      if (await FileSystemEntity.type(folder.path) != FileSystemEntityType.notFound) {
         reportError('此位置已存在同名文件或文件夹，请使用其他项目名称');
         return;
       }
@@ -3133,37 +2825,32 @@ class _EditorPageState extends State<EditorPage> {
   }
 
   Widget welcomeBody(double width) {
-    if (Platform.isAndroid) {
-      return WelcomeLaunch(
-          createProject: createProject,
-          create: welcomeScript,
-          open: openPythonFile,
-          example: welcomeExample,
-          about: openAbout,
-          settings: openEditorSettings,
-          learn: () => openLearningAi(),
-          keymap: () => openEditorSettings(initialPage: 3));
-    }
+    final launch = WelcomeLaunch(
+        createProject: createProject,
+        create: welcomeScript,
+        open: openPythonFile,
+        example: welcomeExample,
+        about: openAbout,
+        settings: openEditorSettings,
+        learn: () => openLearningAi(),
+        keymap: () => openEditorSettings(initialPage: 3));
+    if (Platform.isAndroid) return launch;
     final wide = width >= 1020;
+    final compact = width < 700 && !_usesWindowsChrome;
     final sideChat = showLearningAi && !chatInEditor;
-    Widget island(Widget child) =>
-        ClipRRect(borderRadius: BorderRadius.circular(11), child: child);
+    Widget island(Widget child) => ClipRRect(borderRadius: BorderRadius.circular(11), child: child);
     return Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      SizedBox(
-          width: 40,
-          child: Column(children: [
-            ib(
-                'project',
-                '项目',
-                width < 700
-                    ? pickProject
-                    : () => setState(() => showProject = !showProject),
-                size: 20,
-                selected: showProject),
-          ])),
+      if (!compact)
+        SizedBox(
+            width: 40,
+            child: Column(children: [
+              ib('project', '项目',
+                  width < 700 ? pickProject : () => setState(() => showProject = !showProject),
+                  size: 20, selected: showProject),
+            ])),
       if (showProject && (wide || width >= 700 && !sideChat)) ...[
         SizedBox(
-            width: width * (wide ? 0.315 : 0.30),
+            width: (width * .24).clamp(212.0, 312.0),
             child: island(WelcomeProjects(
                 projects: recentProjects,
                 pick: pickProject,
@@ -3171,65 +2858,45 @@ class _EditorPageState extends State<EditorPage> {
                 open: openRecentProject))),
         const SizedBox(width: 5)
       ],
-      if (wide || !sideChat || chatTabOpen)
-        Expanded(
-            child: island(editorWithChatTab(WelcomeLaunch(
-                createProject: createProject,
-                create: welcomeScript,
-                open: openPythonFile,
-                example: welcomeExample,
-                about: openAbout,
-                settings: openEditorSettings,
-                learn: () => openLearningAi(),
-                keymap: () => openEditorSettings(initialPage: 3))))),
+      if (wide || !sideChat || chatTabOpen) Expanded(child: island(editorWithChatTab(launch))),
       if (chatTabOpen && chatTabSelected && wide) chatSessionList(width * .25),
       if (widget.aiEnabled && !chatInEditor)
         Offstage(
             offstage: !showLearningAi,
             child: SizedBox(
-                width: wide ? width * .25 : width - 80,
-                child: island(LearningAiPanel(
-                    key: learningPanelKey,
-                    onModelChanged: () => setState(() {}),
-                    onTogglePlacement: toggleChatPlacement,
-                    available: learningContext ?? const {},
-                    warnBeforeSharingContext: warnBeforeSharingAiContext,
-                    onHideContextWarning: hideAiContextWarning,
-                    messages: learningMessages,
-                    store: aiConfigStore,
-                    references: learningReferences,
-                    onClose: hideLearningAi)))),
-      SizedBox(
-          width: 40,
-          child: Column(children: [
-            ib('packages', '学习提问', toggleLearningAi,
-                size: 20, selected: showLearningAi)
-          ]))
+                width: wide
+                    ? width * .25
+                    : compact
+                        ? width
+                        : width - 80,
+                child: island(buildLearningAiPanel(inWelcome: true)))),
+      if (!compact)
+        SizedBox(
+            width: 40,
+            child: Column(
+                children: [ib('packages', '学习提问', toggleLearningAi, size: 20, selected: showLearningAi)]))
     ]);
   }
 
   void showSearch() => finder.findMode();
 
+  void changeHistory(BuildContext context, VoidCallback action) {
+    editorContextMenu.hide(context);
+    completionPopup.dismiss();
+    decorations.dismissInline();
+    action();
+  }
+
   Widget windowsTitleBar() {
-    Widget item(String label, VoidCallback? action, {String? shortcut}) =>
-        MenuItemButton(
+    Widget item(String label, VoidCallback? action, {String? shortcut}) => MenuItemButton(
           onPressed: action,
           child: IdeMenuLabel(label, shortcut: shortcut),
         );
     final canEdit = !welcome && editorWritable && !editor.isComposing;
     final canRun = !welcome && !running && !checkingRun && entry != null;
-    void changeHistory(VoidCallback action) {
-      editorContextMenu.hide(context);
-      completionPopup.dismiss();
-      decorations.dismissInline();
-      action();
-    }
-
     return WindowsTitleBar(
       workspaceTitle: welcome ? 'Pyvis · 欢迎页' : 'Pyvis',
-      workspace: welcome
-          ? null
-          : (showModes) => toolbarWorkspace(showModes, inTitleBar: true),
+      workspace: welcome ? null : (showModes) => toolbarWorkspace(showModes, inTitleBar: true),
       actions: welcome
           ? null
           : (width) => switch (width) {
@@ -3257,11 +2924,11 @@ class _EditorPageState extends State<EditorPage> {
         '编辑': [
           item(
             '撤回',
-            canEdit && editor.canUndo ? () => changeHistory(editor.undo) : null,
+            canEdit && editor.canUndo ? () => changeHistory(context, editor.undo) : null,
           ),
           item(
             '恢复',
-            canEdit && editor.canRedo ? () => changeHistory(editor.redo) : null,
+            canEdit && editor.canRedo ? () => changeHistory(context, editor.redo) : null,
           ),
           const Divider(),
           item('查找', welcome ? null : showSearch, shortcut: 'Ctrl+F'),
@@ -3296,8 +2963,7 @@ class _EditorPageState extends State<EditorPage> {
             SubmenuButton(
               menuChildren: [
                 for (final file in files)
-                  item(p.relative(file.path, from: project),
-                      () => selectRunEntry(file.path)),
+                  item(p.relative(file.path, from: project), () => selectRunEntry(file.path)),
               ],
               child: const Text('打开文件并设为运行入口'),
             ),
@@ -3325,36 +2991,23 @@ class _EditorPageState extends State<EditorPage> {
   @override
   Widget build(BuildContext context) {
     syncNativeRunMenu();
+    final keymap = this.keymap;
     final narrow = MediaQuery.sizeOf(context).width < 900;
     return CallbackShortcuts(
         bindings: {
-          SingleActivator(LogicalKeyboardKey.keyF,
-              meta: macKeys, control: !macKeys): finder.findMode,
-          SingleActivator(LogicalKeyboardKey.keyR,
-              meta: macKeys, control: !macKeys): finder.replaceMode,
-          SingleActivator(LogicalKeyboardKey.keyS,
-              meta: macKeys, control: !macKeys): () => saveAllDocuments(),
-          SingleActivator(LogicalKeyboardKey.keyS,
-              meta: macKeys,
-              control: !macKeys,
-              shift: true): () => save(saveAs: true),
-          SingleActivator(LogicalKeyboardKey.keyO,
-              meta: macKeys, control: !macKeys): openPythonFile,
-          SingleActivator(LogicalKeyboardKey.keyN,
-              meta: macKeys, control: !macKeys): createFile,
-          SingleActivator(LogicalKeyboardKey.f7,
-              meta: macKeys, control: !macKeys): checkCode,
-          const SingleActivator(LogicalKeyboardKey.f10, shift: true): () =>
-              run(false),
-          const SingleActivator(LogicalKeyboardKey.f9, shift: true): () =>
-              run(true),
-          const SingleActivator(LogicalKeyboardKey.space, control: true):
-              completionPopup.request,
-          ...keymap
-              .bindings(editorCommands)
-              .map((key, action) => MapEntry(key, () {
-                    if (editorFocus.hasFocus) action();
-                  })),
+          keymap.primary(LogicalKeyboardKey.keyF): finder.findMode,
+          keymap.primary(LogicalKeyboardKey.keyR): finder.replaceMode,
+          keymap.primary(LogicalKeyboardKey.keyS): () => saveAllDocuments(),
+          keymap.primary(LogicalKeyboardKey.keyS, shift: true): () => save(saveAs: true),
+          keymap.primary(LogicalKeyboardKey.keyO): openPythonFile,
+          keymap.primary(LogicalKeyboardKey.keyN): createFile,
+          keymap.primary(LogicalKeyboardKey.f7): checkCode,
+          const SingleActivator(LogicalKeyboardKey.f10, shift: true): () => run(false),
+          const SingleActivator(LogicalKeyboardKey.f9, shift: true): () => run(true),
+          const SingleActivator(LogicalKeyboardKey.space, control: true): completionPopup.request,
+          ...keymap.bindings(editorCommands).map((key, action) => MapEntry(key, () {
+                if (editorFocus.hasFocus) action();
+              })),
           const SingleActivator(LogicalKeyboardKey.f8): () => move(1),
           const SingleActivator(LogicalKeyboardKey.f2, meta: true): stopRun,
         },
@@ -3362,89 +3015,46 @@ class _EditorPageState extends State<EditorPage> {
             backgroundColor: panel,
             body: Column(children: [
               if (_usesWindowsChrome) windowsTitleBar(),
-              if (!welcome && !_usesWindowsChrome)
-                mainToolbar(narrow)
-              else if (welcome && !_usesWindowsChrome)
-                SizedBox(
-                    height: 42,
-                    child: Row(children: [
-                      SizedBox(width: macKeys ? 92 : 14),
-                      Image.asset('assets/ide/pyvis.png',
-                          width: 22, height: 22),
-                      const SizedBox(width: 8),
-                      const Text('欢迎页'),
-                      const Spacer(),
-                      ib('settings', '设置', openEditorSettings),
-                      const SizedBox(width: 10)
-                    ])),
+              if (!_usesWindowsChrome) workspaceToolbar(narrow),
               if (welcome)
                 Expanded(child: welcomeBody(MediaQuery.sizeOf(context).width))
               else
                 Expanded(
-                    child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                      Expanded(
-                          child: narrow
-                              ? Column(children: [
-                                  if (!_usesWindowsChrome) workspaceSelection(),
-                                  Expanded(child: workspace()),
-                                ])
-                              : Row(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.stretch,
-                                  children: [
-                                      rail(true),
-                                      if (showProject) ...[
-                                        SizedBox(
-                                            width: projectWidth.clamp(
-                                                200,
-                                                MediaQuery.sizeOf(context)
-                                                        .width *
-                                                    .48),
-                                            child: ClipRRect(
-                                                borderRadius:
-                                                    BorderRadius.circular(12),
-                                                child: projectPane())),
-                                        MouseRegion(
-                                            cursor: SystemMouseCursors
-                                                .resizeLeftRight,
-                                            child: GestureDetector(
-                                                behavior:
-                                                    HitTestBehavior.opaque,
-                                                onHorizontalDragUpdate: (d) =>
-                                                    setState(() =>
-                                                        projectWidth =
-                                                            (projectWidth +
-                                                                    d.delta.dx)
-                                                                .clamp(
-                                                                    200, 650)),
-                                                child:
-                                                    const SizedBox(width: 5))),
-                                      ],
-                                      Expanded(
-                                          child: ClipRRect(
-                                              borderRadius:
-                                                  BorderRadius.circular(12),
-                                              child: workspace())),
-                                    ])),
-                      if (widget.aiEnabled &&
-                          learningContext != null &&
-                          !(chatInEditor && showLearningAi))
-                        learningPanel(),
-                      if (chatTabOpen && chatTabSelected && !narrow)
-                        chatSessionList(MediaQuery.sizeOf(context).width * .25),
-                      if (!narrow) rail(false),
-                    ])),
-              if (welcome && !Platform.isAndroid)
-                const SizedBox(
-                    height: 26,
-                    child: Row(children: [
-                      SizedBox(width: 14),
-                      Text('欢迎使用 Pyvis', style: TextStyle(color: muted))
-                    ]))
-              else if (!welcome)
-                statusBar(),
+                    child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  Expanded(
+                      child: narrow
+                          ? Column(children: [
+                              if (!_usesWindowsChrome)
+                                Padding(
+                                    padding: const EdgeInsets.only(bottom: 6), child: workspaceSelection()),
+                              Expanded(child: workspace()),
+                            ])
+                          : Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                              rail(true),
+                              if (showProject) ...[
+                                SizedBox(
+                                    width: projectWidth.clamp(200, MediaQuery.sizeOf(context).width * .48),
+                                    child: ClipRRect(
+                                        borderRadius: BorderRadius.circular(12), child: projectPane())),
+                                MouseRegion(
+                                    cursor: SystemMouseCursors.resizeLeftRight,
+                                    child: GestureDetector(
+                                        behavior: HitTestBehavior.opaque,
+                                        onHorizontalDragUpdate: (d) => setState(
+                                            () => projectWidth = (projectWidth + d.delta.dx).clamp(200, 650)),
+                                        child: const SizedBox(width: 5))),
+                              ],
+                              Expanded(
+                                  child:
+                                      ClipRRect(borderRadius: BorderRadius.circular(12), child: workspace())),
+                            ])),
+                  if (widget.aiEnabled && learningContext != null && !(chatInEditor && showLearningAi))
+                    learningPanel(),
+                  if (chatTabOpen && chatTabSelected && !narrow)
+                    chatSessionList(MediaQuery.sizeOf(context).width * .25),
+                  if (!narrow) rail(false),
+                ])),
+              if (welcome && !Platform.isAndroid) const SizedBox(height: 8) else if (!welcome) statusBar(),
             ])));
   }
 
@@ -3477,8 +3087,7 @@ class _EditorPageState extends State<EditorPage> {
 
   void toggleConsole() => setState(() => showConsole = !showConsole);
 
-  String get chatTitle =>
-      learningMessages.where((m) => m.user).firstOrNull?.text ?? '新建聊天';
+  String get chatTitle => learningMessages.where((m) => m.user).firstOrNull?.text ?? '新建聊天';
 
   Widget chatSessionList(double width) {
     final state = learningPanelKey.currentState;
@@ -3490,51 +3099,35 @@ class _EditorPageState extends State<EditorPage> {
     return Container(
         width: width,
         margin: const EdgeInsets.only(left: 5),
-        decoration:
-            BoxDecoration(color: bg, borderRadius: BorderRadius.circular(11)),
-        child:
-            Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(11)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 8, 6),
               child: Row(children: [
-                const Expanded(
-                    child: Text('AI 聊天',
-                        style: TextStyle(fontWeight: FontWeight.w600))),
+                const Expanded(child: Text('AI 聊天', style: TextStyle(fontWeight: FontWeight.w600))),
                 IconButton(
                     tooltip: '新建会话',
-                    onPressed:
-                        state?.busy == true ? null : () => activate(null),
+                    onPressed: state?.busy == true ? null : () => activate(null),
                     icon: const Icon(Icons.add, size: 17))
               ])),
           Expanded(
-              child: ListView(
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  children: [
-                for (final (index, title) in [
-                  chatTitle,
-                  ...?state?.chats.map((chat) => chat.title)
-                ].indexed)
-                  Material(
-                      color:
-                          index == 0 ? PyvisColors.hover : Colors.transparent,
-                      borderRadius: BorderRadius.circular(4),
-                      child: InkWell(
-                          onTap: index > 0 && state?.busy == true
-                              ? null
-                              : () =>
-                                  activate(index - 1, switchSession: index > 0),
-                          child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 10, vertical: 7),
-                              child: Row(children: [
-                                const Icon(Icons.forum_outlined, size: 15),
-                                const SizedBox(width: 7),
-                                Expanded(
-                                    child: Text(title,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis))
-                              ]))))
-              ]))
+              child: ListView(padding: const EdgeInsets.symmetric(horizontal: 10), children: [
+            for (final (index, title) in [chatTitle, ...?state?.chats.map((chat) => chat.title)].indexed)
+              Material(
+                  color: index == 0 ? PyvisColors.hover : Colors.transparent,
+                  borderRadius: BorderRadius.circular(4),
+                  child: InkWell(
+                      onTap: index > 0 && state?.busy == true
+                          ? null
+                          : () => activate(index - 1, switchSession: index > 0),
+                      child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                          child: Row(children: [
+                            const Icon(Icons.forum_outlined, size: 15),
+                            const SizedBox(width: 7),
+                            Expanded(child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis))
+                          ]))))
+          ]))
         ]));
   }
 
@@ -3542,55 +3135,19 @@ class _EditorPageState extends State<EditorPage> {
     // Keep the editor subtree in a stable position so opening the chat tab
     // does not rebuild the code editor with the same controller.
     return Column(children: [
-      Container(
-          height: welcome || chatTabOpen ? 40 : 0,
-          padding: welcome || chatTabOpen
-              ? EdgeInsets.symmetric(horizontal: welcome ? 6 : 0)
-              : EdgeInsets.zero,
-          decoration: !welcome && !chatTabOpen
-              ? null
-              : BoxDecoration(
-                  color: welcome ? bg : editorBg,
-                  border: Border(
-                      bottom: BorderSide(
-                          color: welcome
-                              ? PyvisColors.border
-                              : const Color(0xff393b40)))),
-          child: !welcome && !chatTabOpen
-              ? null
-              : welcome
-                  ? Row(children: [
-                      welcomeTabChip(),
-                      if (chatTabOpen) chatTabChip(),
-                    ])
-                  : Row(children: [
-                      Expanded(
-                          child: SingleChildScrollView(
-                              scrollDirection: Axis.horizontal,
-                              child: Row(children: [
-                                ...editorTabItems(),
-                                chatTabChip(),
-                              ]))),
-                      editorTabsMenu(),
-                    ])),
+      editorTabs(collapsed: !welcome && !chatTabOpen, showWelcome: welcome, showChat: chatTabOpen),
       Expanded(
           child: Stack(fit: StackFit.expand, children: [
         Offstage(offstage: chatTabOpen && chatTabSelected, child: original),
-        if (chatTabOpen)
-          Offstage(offstage: !chatTabSelected, child: learningPanel())
+        if (chatTabOpen) Offstage(offstage: !chatTabSelected, child: learningPanel())
       ]))
     ]);
   }
 
-  Widget workspace() =>
-      editorWithChatTab(workspaceContent(showEditorTabs: !chatTabOpen));
+  Widget workspace() => editorWithChatTab(workspaceContent(showEditorTabs: !chatTabOpen));
   Widget workspaceContent({bool showEditorTabs = true}) => LayoutBuilder(
-      builder: (_, size) =>
-          Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Expanded(
-                child: blueprintMode
-                    ? blueprintWorkspace()
-                    : editorWorkspace(showTabs: showEditorTabs)),
+      builder: (_, size) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Expanded(child: blueprintMode ? blueprintWorkspace() : editorWorkspace(showTabs: showEditorTabs)),
             if (showConsole)
               SizedBox(
                   key: const ValueKey('independent-console'),
@@ -3600,9 +3157,18 @@ class _EditorPageState extends State<EditorPage> {
 
   Map<String, dynamic>? get selectedStep => recording.stepAt(cursor);
 
-  String? get replayFile =>
-      ((selectedStep ?? event)?['file'] as String?) ??
-      (running ? runEntry : null);
+  Map<String, dynamic>? _sceneEvent;
+  LearningScene? _scene;
+  LearningScene? get currentScene {
+    final step = selectedStep;
+    if (!identical(step, _sceneEvent)) {
+      _sceneEvent = step;
+      _scene = step?['kind'] == 'statement' ? learningScene(step!, events) : null;
+    }
+    return _scene;
+  }
+
+  String? get replayFile => ((selectedStep ?? event)?['file'] as String?) ?? (running ? runEntry : null);
 
   Widget blueprintPanel({required bool showFilename}) {
     final active = showExecution ? selectedStep ?? event : null;
@@ -3610,40 +3176,39 @@ class _EditorPageState extends State<EditorPage> {
     final recorded = path == null ? null : sources[path] as String?;
     final filename = (recorded != null ? path : currentFile) ?? '未命名.py';
     final source = recorded ?? editor.text;
-    final trace =
-        recorded != null || path != null && path == currentFile && !dirty
-            ? ReadingTrace.forEvent(active, events)
-            : null;
+    final trace = recorded != null || path != null && path == currentFile && !dirty
+        ? ReadingTrace.forEvent(active, events,
+            summary: active == null ? '' : stepSummary(active, events, scene: currentScene))
+        : null;
     void selectLine(int line) {
       if (recorded != null) {
-        setState(() => inspectedTraceLine = line);
+        timer?.cancel();
+        setState(() {
+          playing = false;
+          inspectedTraceLine = line == trace?.line ? null : line;
+        });
       } else if (filename == (currentFile ?? '未命名.py') &&
           source == editor.text &&
           line > 0 &&
           line <= editor.text.split('\n').length) {
-        editor.selection = CodeLineSelection.collapsed(
-            index: revealSourceLine(editor, line - 1), offset: 0);
+        editor.selection = CodeLineSelection.collapsed(index: revealSourceLine(editor, line - 1), offset: 0);
         editor.makePositionVisible(editor.selection.extent);
         setState(() => graphSelectedLine = line);
       }
     }
 
-    ComfyBlueprintPanel overview([ValueChanged<int?>? openNodes]) =>
-        ComfyBlueprintPanel(
-            openNodes: openNodes,
-            canvasBuilder: widget.graphCanvasBuilder,
-            source: source,
-            filename: filename,
-            showFilename: showFilename,
-            onReplay: !showExecution && events.isNotEmpty
-                ? () => setState(openFlowSession)
-                : null,
-            trace: trace,
-            activeLine: trace?.line ??
-                graphSelectedLine ??
-                editor.index2lineIndex(editor.selection.extentIndex) + 1,
-            layoutPositions: graphLayouts.putIfAbsent(filename, () => {}),
-            onLineSelected: selectLine);
+    ComfyBlueprintPanel overview([ValueChanged<int?>? openNodes]) => ComfyBlueprintPanel(
+        openNodes: openNodes,
+        canvasBuilder: widget.graphCanvasBuilder,
+        source: source,
+        filename: filename,
+        showFilename: showFilename,
+        onReplay: !showExecution && events.isNotEmpty ? () => setState(openFlowSession) : null,
+        trace: trace,
+        activeLine:
+            trace?.line ?? graphSelectedLine ?? editor.index2lineIndex(editor.selection.extentIndex) + 1,
+        layoutPositions: graphLayouts.putIfAbsent(filename, () => {}),
+        onLineSelected: selectLine);
     if (!Platform.isAndroid) return overview();
     final compilation = nodeCompilations.remove(filename) ?? NodeCompilation();
     nodeCompilations[filename] = compilation;
@@ -3657,7 +3222,8 @@ class _EditorPageState extends State<EditorPage> {
             ? AndroidNodeGraph(
                 key: ValueKey(filename),
                 compilation: compilation,
-                source: documents[filename]?.controller.text ?? source,
+                trace: trace,
+                source: recorded ?? documents[filename]?.controller.text ?? source,
                 filename: filename,
                 onLine: selectLine,
                 positions: graphLayouts.putIfAbsent(filename, () => {}),
@@ -3665,20 +3231,17 @@ class _EditorPageState extends State<EditorPage> {
             : overview(compilation.open));
   }
 
-  Widget flowInspector() =>
-      Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+  Widget flowInspector() => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         SizedBox(
             height: 38,
             child: Row(children: [
               const SizedBox(width: 14),
-              const Text('变量变化',
-                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+              const Text('变量变化', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
               const Spacer(),
               if (!running && !checkingRun)
                 TextButton(
                     onPressed: () => setState(() => showExecution = false),
-                    child:
-                        const Text('查看代码结构', style: TextStyle(fontSize: 12))),
+                    child: const Text('查看代码结构', style: TextStyle(fontSize: 12))),
               IconButton(
                   tooltip: '关闭变量变化',
                   icon: const Icon(Icons.close, size: 16),
@@ -3699,26 +3262,19 @@ class _EditorPageState extends State<EditorPage> {
               direction: horizontal ? Axis.horizontal : Axis.vertical,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Expanded(
-                    flex: 60, child: blueprintPanel(showFilename: !showSource)),
+                Expanded(flex: 60, child: blueprintPanel(showFilename: !showSource)),
                 if (showInspector) ...[
-                  const SizedBox(
-                      height: 1,
-                      width: 1,
-                      child: ColoredBox(color: PyvisColors.border)),
+                  const SizedBox(height: 1, width: 1, child: ColoredBox(color: PyvisColors.border)),
                   Expanded(flex: 40, child: flowInspector()),
                 ]
               ]);
           Widget flowPane(Widget child) => macKeys
               ? ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
-                  child: ColoredBox(color: editorBg, child: child))
+                  borderRadius: BorderRadius.circular(12), child: ColoredBox(color: editorBg, child: child))
               : child;
           return Padding(
-            padding:
-                macKeys ? const EdgeInsets.only(bottom: 4) : EdgeInsets.zero,
-            child:
-                Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            padding: macKeys ? const EdgeInsets.only(bottom: 4) : EdgeInsets.zero,
+            child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               if (showSource) ...[
                 SizedBox(
                     width: (size.maxWidth * .29).clamp(245, 400),
@@ -3735,9 +3291,7 @@ class _EditorPageState extends State<EditorPage> {
                 else
                   const VerticalDivider(width: 1, color: PyvisColors.border),
               ],
-              Expanded(
-                  key: const ValueKey('flow-workspace-graph'),
-                  child: flowPane(graph)),
+              Expanded(key: const ValueKey('flow-workspace-graph'), child: flowPane(graph)),
             ]),
           );
         })),
@@ -3747,8 +3301,7 @@ class _EditorPageState extends State<EditorPage> {
               child: Row(mainAxisSize: MainAxisSize.min, children: [
                 if (!running && !checkingRun)
                   TextButton(
-                      onPressed: () => setState(() => showExecution = false),
-                      child: const Text('查看代码结构')),
+                      onPressed: () => setState(() => showExecution = false), child: const Text('查看代码结构')),
                 TextButton.icon(
                     onPressed: () => setState(() => showVariableChanges = true),
                     icon: const Icon(Icons.view_sidebar_outlined, size: 16),
@@ -3769,8 +3322,7 @@ class _EditorPageState extends State<EditorPage> {
               height: 32,
               child: Row(children: [
                 const SizedBox(width: 14),
-                Text('问题（${diagnostics.length}）',
-                    style: const TextStyle(fontSize: 12)),
+                Text('问题（${diagnostics.length}）', style: const TextStyle(fontSize: 12)),
                 const Spacer(),
                 TextButton(
                     onPressed: !widget.aiEnabled
@@ -3778,13 +3330,10 @@ class _EditorPageState extends State<EditorPage> {
                         : diagnostics.isEmpty
                             ? null
                             : () => openLearningAi(
-                                diagnostic:
-                                    diagnostics.contains(learningDiagnostic)
-                                        ? learningDiagnostic
-                                        : diagnostics.first),
-                    child: Text(diagnostics.contains(learningDiagnostic)
-                        ? '询问 AI（选中问题）'
-                        : '询问 AI（首个问题）')),
+                                diagnostic: diagnostics.contains(learningDiagnostic)
+                                    ? learningDiagnostic
+                                    : diagnostics.first),
+                    child: Text(diagnostics.contains(learningDiagnostic) ? '询问 AI（选中问题）' : '询问 AI（首个问题）')),
                 ib('hide', '隐藏问题', () => setState(() => showProblems = false)),
               ])),
           Expanded(child: problemsPane()),
@@ -3804,81 +3353,108 @@ class _EditorPageState extends State<EditorPage> {
         child: SingleChildScrollView(
             controller: stageScroll,
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-            child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (completed != null)
-                    LineTheater(
-                        event: completed,
-                        events: events,
-                        speed: speed,
-                        externalPaused: animationsPaused,
-                        onInteraction: () {
-                          timer?.cancel();
-                          setState(() {
-                            playing = false;
-                            animationsPaused = false;
-                          });
-                        },
-                        sources: sources,
-                        finished: !running)
-                  else
-                    Padding(
-                        padding: const EdgeInsets.all(24),
-                        child: Text(
-                            running && event != null
-                                ? '点击「下一步」查看变量变化。'
-                                : running
-                                    ? '正在启动 Python…'
-                                    : '运行后可查看每一步的变量变化。',
-                            style:
-                                const TextStyle(color: muted, fontSize: 13))),
-                  if (error != null &&
-                      (completed == null ||
-                          completed['outcome'] == 'exception' &&
-                              completed['line'] == error!['line'] &&
-                              completed['file'] == error!['file']))
-                    Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: Text(
-                            '${error!['type']} · 第 ${error!['line']} 行\n${error!['message']}\n${explain(error!['type'])}',
-                            style: const TextStyle(
-                                color: Color(0xffe9a2a2), fontSize: 13))),
-                  if (error != null)
-                    TextButton(
-                        onPressed: () => openLearningAi(
-                            diagnostic: Map<String, dynamic>.from(error!)),
-                        child: const Text('询问当前错误')),
-                  if (completed != null && frame.isNotEmpty)
-                    ExpansionTile(
-                        tilePadding: EdgeInsets.zero,
-                        title:
-                            const Text('全部变量', style: TextStyle(fontSize: 13)),
-                        children: [SizedBox(height: 340, child: statePane())]),
-                ])));
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              if (prompt != null)
+                const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 12),
+                    child: Text('程序在等你输入。请在控制台输入内容，按回车继续。', style: TextStyle(color: Color(0xffa5c7ff)))),
+              if (completed != null)
+                LineTheater(
+                    event: completed,
+                    scene: currentScene,
+                    events: events,
+                    speed: speed,
+                    externalPaused: animationsPaused,
+                    onInteraction: () {
+                      timer?.cancel();
+                      setState(() {
+                        playing = false;
+                        animationsPaused = false;
+                      });
+                    },
+                    sources: sources,
+                    finished: !running)
+              else if (prompt == null && error == null)
+                Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 16),
+                    child: Text(
+                        canAdvanceDemo && (event?['line'] ?? 0) > 0
+                            ? '准备执行第 ${event!['line']} 行\n\n先猜猜这行会做什么，再点「下一步」。\n绿色卡片会显示实际结果。点「上一步」可以回看。'
+                            : running
+                                ? pendingDemoStep
+                                    ? '正在执行这一步…'
+                                    : '正在启动 Python…'
+                                : '运行后可查看每一步的变量变化。',
+                        style: const TextStyle(color: muted, fontSize: 14, height: 1.6))),
+              if (error != null &&
+                  (completed == null ||
+                      completed['outcome'] == 'exception' &&
+                          completed['line'] == error!['line'] &&
+                          completed['file'] == error!['file']))
+                Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Text(
+                        '${error!['type']} · 第 ${error!['line']} 行\n${error!['message']}\n${explain(error!['type'])}',
+                        style: const TextStyle(color: Color(0xffe9a2a2), fontSize: 13))),
+              if (error != null)
+                TextButton(
+                    onPressed: () => openLearningAi(diagnostic: Map<String, dynamic>.from(error!)),
+                    child: const Text('询问当前错误')),
+              if (completed != null && frame.isNotEmpty)
+                ExpansionTile(
+                    tilePadding: EdgeInsets.zero,
+                    title: const Text('全部变量', style: TextStyle(fontSize: 13)),
+                    children: [SizedBox(height: 340, child: statePane())]),
+            ])));
   }
+
+  void collapseProject() => setState(() {
+        for (final file in files) {
+          final parts = p.split(p.relative(file.path, from: project));
+          for (var depth = 1; depth < parts.length; depth++) {
+            collapsedDirs.add(p.joinAll(parts.take(depth)));
+          }
+        }
+      });
 
   Widget projectPane() => Material(
       color: bg,
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         SizedBox(
             height: 40,
-            child: Row(children: [
-              const SizedBox(width: 12),
-              const Text('项目',
-                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-              ib('chevronDown', '项目视图', null, extent: 22),
-              const Spacer(),
-              ib('add', '新建 Python 文件', createFile),
-              ib('locate', '定位当前文件', () => syncCodePosition()),
-              ib('expandAll', '展开全部',
-                  () => setState(() => collapsedDirs.clear())),
-              ib('collapseAll', '折叠全部',
-                  () => setState(() => collapsedDirs.add('多文件'))),
-              ib('more', '设置运行入口', () => setState(() => entry = currentFile)),
-              ib('hide', '隐藏项目', () => setState(() => showProject = false)),
-              const SizedBox(width: 6)
-            ])),
+            child: LayoutBuilder(builder: (context, size) {
+              final compact = size.maxWidth < 252;
+              return Row(children: [
+                const SizedBox(width: 12),
+                const Expanded(
+                    child: Text('项目',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600))),
+                ib('add', '新建 Python 文件', createFile),
+                ib('locate', '定位当前文件', syncCodePosition),
+                if (!compact) ...[
+                  ib('expandAll', '展开全部', () => setState(collapsedDirs.clear)),
+                  ib('collapseAll', '折叠全部', collapseProject),
+                ],
+                if (!compact)
+                  ib('more', '设置运行入口', () => setState(() => entry = currentFile))
+                else
+                  PopupMenuButton<VoidCallback>(
+                      tooltip: '项目操作',
+                      padding: EdgeInsets.zero,
+                      onSelected: (action) => action(),
+                      itemBuilder: (_) => [
+                            toolbarMenuItem('展开全部', () => setState(collapsedDirs.clear), icon: 'expandAll'),
+                            toolbarMenuItem('折叠全部', collapseProject, icon: 'collapseAll'),
+                            toolbarMenuItem('设置运行入口', () => setState(() => entry = currentFile), icon: 'run')
+                          ],
+                      child: SizedBox.square(dimension: 30, child: Center(child: ideIcon('more')))),
+                ib('hide', '隐藏项目', () => setState(() => showProject = false)),
+                const SizedBox(width: 6)
+              ]);
+            })),
+        const Divider(),
         SizedBox(
             height: 28,
             child: Row(children: [
@@ -3891,16 +3467,12 @@ class _EditorPageState extends State<EditorPage> {
                   child: Text(project == null ? 'Python' : p.basename(project!),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                          fontSize: 14, fontWeight: FontWeight.w600))),
+                      style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600))),
               const SizedBox(width: 8),
               Expanded(
                   child: Text(
-                      project == null
-                          ? ''
-                          : project!.replaceFirst(
-                              Platform.environment['HOME'] ?? '', '~'),
-                      overflow: TextOverflow.clip,
+                      project == null ? '' : project!.replaceFirst(Platform.environment['HOME'] ?? '', '~'),
+                      overflow: TextOverflow.ellipsis,
                       maxLines: 1,
                       style: const TextStyle(fontSize: 12, color: muted)))
             ])),
@@ -3909,7 +3481,7 @@ class _EditorPageState extends State<EditorPage> {
           ...projectRows(),
           InkWell(
               child: SizedBox(
-                  height: 24,
+                  height: 28,
                   child: Row(children: [
                     const SizedBox(width: 12),
                     ideIcon('chevronRight'),
@@ -3931,36 +3503,19 @@ class _EditorPageState extends State<EditorPage> {
       return;
     }
     final targetFolder = folder ?? project!;
-    var draftName = '';
     if (!mounted) return;
-    final filename = await showDialog<String>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-                title: const Text('新建 Python 文件'),
-                content: TextField(
-                    onChanged: (value) => draftName = value,
-                    autofocus: true,
-                    decoration: const InputDecoration(hintText: '文件名'),
-                    onSubmitted: (v) => Navigator.pop(ctx, v)),
-                actions: [
-                  TextButton(
-                      onPressed: () => Navigator.pop(ctx),
-                      child: const Text('取消')),
-                  TextButton(
-                      onPressed: () => Navigator.pop(ctx, draftName),
-                      child: const Text('创建'))
-                ]));
+    final filename = await showDialog<String>(context: context, builder: (_) => const CreationDialog());
     if (filename == null || filename.trim().isEmpty) return;
     var base = p.basename(filename.trim());
     if (!base.endsWith('.py')) base += '.py';
     final file = File(p.join(targetFolder, base));
     try {
-      if (await file.exists()) {
+      if (await FileSystemEntity.type(file.path, followLinks: false) != FileSystemEntityType.notFound) {
         reportError('此项目已有同名文件，请使用其他文件名');
         return;
       }
       await file.parent.create(recursive: true);
-      await file.writeAsString('');
+      await file.create(exclusive: true);
     } catch (e) {
       reportError('新建文件失败：$e');
       return;
@@ -3995,15 +3550,11 @@ class _EditorPageState extends State<EditorPage> {
                     if (!collapsedDirs.add(key)) collapsedDirs.remove(key);
                   }),
               child: SizedBox(
-                  height: 24,
+                  height: 28,
                   child: Row(children: [
                     SizedBox(
-                        width: (30 + depth * 18)
-                            .clamp(0, (projectWidth - 100).clamp(0, 2000))
-                            .toDouble()),
-                    ideIcon(collapsedDirs.contains(key)
-                        ? 'chevronRight'
-                        : 'chevronDown'),
+                        width: (30 + depth * 18).clamp(0, (projectWidth - 100).clamp(0, 2000)).toDouble()),
+                    ideIcon(collapsedDirs.contains(key) ? 'chevronRight' : 'chevronDown'),
                     const SizedBox(width: 4),
                     ideIcon('folder'),
                     const SizedBox(width: 4),
@@ -4011,7 +3562,7 @@ class _EditorPageState extends State<EditorPage> {
                         child: Text(parts[depth],
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 14)))
+                            style: const TextStyle(fontSize: 13)))
                   ]))));
         }
         if (collapsedDirs.contains(key)) {
@@ -4023,23 +3574,20 @@ class _EditorPageState extends State<EditorPage> {
       rows.add(draggableLearningReference(
           fileLearningReference(file.path),
           Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
+              padding: const EdgeInsets.symmetric(horizontal: 6),
               child: Material(
-                  color: file.path == currentFile
-                      ? const Color(0xff34353a)
-                      : Colors.transparent,
+                  color: file.path == currentFile ? PyvisColors.selection : Colors.transparent,
                   borderRadius: BorderRadius.circular(4),
                   child: InkWell(
                       borderRadius: BorderRadius.circular(4),
                       onTap: () => openFile(file),
                       onLongPress: () => setState(() => entry = file.path),
                       child: SizedBox(
-                          height: 24,
+                          height: 28,
                           child: Row(children: [
                             SizedBox(
-                                width: (38 + (parts.length - 1) * 18)
-                                    .clamp(
-                                        0, (projectWidth - 100).clamp(0, 2000))
+                                width: (44 + (parts.length - 1) * 18)
+                                    .clamp(0, (projectWidth - 100).clamp(0, 2000))
                                     .toDouble()),
                             ideIcon('python'),
                             const SizedBox(width: 4),
@@ -4047,7 +3595,7 @@ class _EditorPageState extends State<EditorPage> {
                                 child: Text(parts.last,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(fontSize: 14)))
+                                    style: const TextStyle(fontSize: 13)))
                           ])))))));
     }
     return rows;
@@ -4056,71 +3604,39 @@ class _EditorPageState extends State<EditorPage> {
   Widget documentTab(EditorDocument document) {
     final selected = document.path == currentFile && editorTabActive;
     final name = p.basename(document.path);
+    final tab = Material(
+        shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(6),
+            side: BorderSide(color: selected ? const Color(0xff4b4860) : Colors.transparent)),
+        clipBehavior: Clip.antiAlias,
+        color: selected ? const Color(0xff343243) : Colors.transparent,
+        child: InkWell(
+            onTap: () => openFile(File(document.path)),
+            child: tabContents(
+                ideIcon('python', size: 15),
+                name,
+                [
+                  if (document.dirty)
+                    const Padding(
+                        padding: EdgeInsets.only(left: 5), child: Icon(Icons.circle, size: 5, color: accent)),
+                  if (document.readOnly)
+                    const Padding(
+                        padding: EdgeInsets.only(left: 5),
+                        child: Icon(Icons.lock_outline, size: 12, color: muted)),
+                  const SizedBox(width: 5),
+                  closeTabButton(document.path == currentFile ? '关闭文件' : '关闭 $name',
+                      () => closeFile(path: document.path),
+                      width: 22, size: 12),
+                ],
+                padding: const EdgeInsets.only(left: 13, right: 6),
+                textColor: selected ? const Color(0xffdadce1) : muted)));
     return draggableLearningReference(
         fileLearningReference(document.path),
         Semantics(
             selected: selected,
             child: Tooltip(
                 message: document.path,
-                child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 3),
-                    child: Material(
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(6),
-                            side: BorderSide(
-                                color: selected
-                                    ? const Color(0xff45474e)
-                                    : Colors.transparent)),
-                        clipBehavior: Clip.antiAlias,
-                        color:
-                            selected ? PyvisColors.surface : Colors.transparent,
-                        child: InkWell(
-                            onTap: () => openFile(File(document.path)),
-                            child: Container(
-                                constraints:
-                                    const BoxConstraints(maxWidth: 220),
-                                height: 28,
-                                padding:
-                                    const EdgeInsets.only(left: 13, right: 6),
-                                child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      ideIcon('python', size: 15),
-                                      const SizedBox(width: 7),
-                                      Flexible(
-                                          child: Text(name,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: TextStyle(
-                                                  fontSize: 13,
-                                                  color: selected
-                                                      ? const Color(0xffdadce1)
-                                                      : muted))),
-                                      if (document.dirty)
-                                        const Padding(
-                                            padding: EdgeInsets.only(left: 5),
-                                            child: Icon(Icons.circle,
-                                                size: 5, color: accent)),
-                                      if (document.readOnly)
-                                        const Padding(
-                                            padding: EdgeInsets.only(left: 5),
-                                            child: Icon(Icons.lock_outline,
-                                                size: 12, color: muted)),
-                                      const SizedBox(width: 5),
-                                      SizedBox(
-                                          width: 22,
-                                          height: 24,
-                                          child: IconButton(
-                                              padding: EdgeInsets.zero,
-                                              tooltip:
-                                                  document.path == currentFile
-                                                      ? '关闭文件'
-                                                      : '关闭 $name',
-                                              onPressed: () => closeFile(
-                                                  path: document.path),
-                                              icon: const Icon(Icons.close,
-                                                  size: 12, color: muted)))
-                                    ]))))))));
+                child: Padding(padding: const EdgeInsets.symmetric(horizontal: 3), child: tab))));
   }
 
   List<Widget> editorTabItems() => [
@@ -4131,84 +3647,98 @@ class _EditorPageState extends State<EditorPage> {
         for (final document in documents.values) documentTab(document),
       ];
 
-  Widget welcomeTabChip() => Tooltip(
-      message: '欢迎使用 Pyvis',
-      child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-              onTap: () => setState(() => chatTabSelected = false),
-              child: Container(
-                  key: const ValueKey('welcome-editor-tab'),
-                  constraints: const BoxConstraints(maxWidth: 220),
-                  height: 28,
-                  margin: const EdgeInsets.symmetric(horizontal: 5),
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  decoration: BoxDecoration(
-                    color: (!chatTabOpen || !chatTabSelected)
-                        ? PyvisColors.surface
-                        : Colors.transparent,
-                    borderRadius: BorderRadius.circular(6),
-                    border: Border.all(
-                        color: (!chatTabOpen || !chatTabSelected)
-                            ? PyvisColors.border
-                            : Colors.transparent),
-                  ),
-                  child: Row(mainAxisSize: MainAxisSize.min, children: [
-                    Image.asset('assets/ide/pyvis.png', width: 16, height: 16),
-                    const SizedBox(width: 7),
-                    const Flexible(
-                        child: Text('欢迎使用 Pyvis',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 13))),
-                    const SizedBox(width: 4),
-                    ib('close', '关闭欢迎页', () => setState(() => welcome = false),
-                        size: 12, extent: 20),
-                  ])))));
+  Widget welcomeTabChip() => workspaceTabChip(
+        key: const ValueKey('welcome-editor-tab'),
+        title: '欢迎使用 Pyvis',
+        selected: !chatTabOpen || !chatTabSelected,
+        onTap: () => setState(() => chatTabSelected = false),
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        icon: Image.asset('assets/ide/pyvis.png', width: 16, height: 16),
+        trailing: [
+          const SizedBox(width: 4),
+          ib('close', '关闭欢迎页', () => setState(() => welcome = false), size: 12, extent: 20),
+        ],
+      );
 
-  Widget chatTabChip() => Tooltip(
-      message: chatTitle,
-      child: Material(
+  Widget chatTabChip() => workspaceTabChip(
+        key: const ValueKey('chat-editor-tab'),
+        title: chatTitle,
+        selected: chatTabSelected,
+        onTap: () => setState(() => chatTabSelected = true),
+        padding: const EdgeInsets.only(left: 10, right: 2),
+        icon: ProviderLogo(
+          learningPanelKey.currentState?.selectedProvider ?? 'custom',
+          size: 16,
+        ),
+        trailing: [closeTabButton('关闭聊天标签', hideLearningAi)],
+      );
+
+  Widget closeTabButton(String label, VoidCallback close, {double width = 20, double size = 13}) => SizedBox(
+      width: width,
+      height: 24,
+      child: IconButton(
+          padding: EdgeInsets.zero,
+          tooltip: label,
+          onPressed: close,
+          icon: Icon(Icons.close, size: size, color: muted)));
+
+  Widget tabContents(Widget icon, String title, List<Widget> trailing,
+          {required EdgeInsets padding,
+          Key? key,
+          Color? textColor,
+          EdgeInsets? margin,
+          Decoration? decoration}) =>
+      Container(
+          key: key,
+          constraints: const BoxConstraints(maxWidth: 220),
+          height: 28,
+          margin: margin,
+          padding: padding,
+          decoration: decoration,
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            icon,
+            const SizedBox(width: 7),
+            Flexible(
+                child: Text(title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 13, color: textColor))),
+            ...trailing,
+          ]));
+
+  Widget workspaceTabChip({
+    required Key key,
+    required String title,
+    required bool selected,
+    required VoidCallback onTap,
+    required EdgeInsets padding,
+    required Widget icon,
+    required List<Widget> trailing,
+  }) =>
+      Tooltip(
+        message: title,
+        child: Material(
           color: Colors.transparent,
           child: InkWell(
-              onTap: () => setState(() => chatTabSelected = true),
-              child: Container(
-                  key: const ValueKey('chat-editor-tab'),
-                  constraints: const BoxConstraints(maxWidth: 220),
-                  height: 28,
-                  margin: const EdgeInsets.symmetric(horizontal: 5),
-                  padding: const EdgeInsets.only(left: 10, right: 2),
-                  decoration: BoxDecoration(
-                    color: chatTabSelected
-                        ? PyvisColors.surface
-                        : Colors.transparent,
-                    borderRadius: BorderRadius.circular(6),
-                    border: Border.all(
-                        color: chatTabSelected
-                            ? PyvisColors.border
-                            : Colors.transparent),
-                  ),
-                  child: Row(mainAxisSize: MainAxisSize.min, children: [
-                    ProviderLogo(
-                        learningPanelKey.currentState?.selectedProvider ??
-                            'custom',
-                        size: 16),
-                    const SizedBox(width: 7),
-                    Flexible(
-                        child: Text(chatTitle,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 13))),
-                    SizedBox(
-                        width: 20,
-                        height: 24,
-                        child: IconButton(
-                            padding: EdgeInsets.zero,
-                            tooltip: '关闭聊天标签',
-                            onPressed: hideLearningAi,
-                            icon: const Icon(Icons.close,
-                                size: 13, color: muted))),
-                  ])))));
+            onTap: onTap,
+            child: tabContents(
+              icon,
+              title,
+              trailing,
+              key: key,
+              margin: const EdgeInsets.symmetric(horizontal: 5),
+              padding: padding,
+              decoration: BoxDecoration(
+                color: selected ? const Color(0xff343243) : Colors.transparent,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(
+                  color: selected ? PyvisColors.border : Colors.transparent,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
 
   Widget editorTabsMenu() => PopupMenuButton<EditorCommand>(
       tooltip: '编辑器操作',
@@ -4232,44 +3762,43 @@ class _EditorPageState extends State<EditorPage> {
               IdeMenuItem(
                   value: command,
                   height: Platform.isAndroid ? 48 : 28,
-                  child: IdeMenuLabel(editorCommandLabels[command]!,
-                      shortcut: keymap.label(command))),
+                  child: IdeMenuLabel(editorCommandLabels[command]!, shortcut: keymap.label(command))),
           ]);
 
-  Widget editorTabs({bool collapsed = false}) => Container(
-      height: collapsed ? 0 : 40,
-      decoration: collapsed
-          ? null
-          : const BoxDecoration(
-              color: editorBg,
-              border: Border(bottom: BorderSide(color: Color(0xff393b40)))),
-      child: collapsed
-          ? null
-          : Row(children: [
-              Expanded(
-                  child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(children: editorTabItems()))),
-              editorTabsMenu(),
-            ]));
+  Widget editorTabs({bool collapsed = false, bool showWelcome = false, bool showChat = false}) {
+    if (collapsed) return Container(height: 0);
+    final tabs = <Widget>[
+      if (showWelcome) welcomeTabChip() else ...editorTabItems(),
+      if (showChat) chatTabChip(),
+    ];
+    return Container(
+        height: 40,
+        padding: showWelcome ? const EdgeInsets.symmetric(horizontal: 6) : EdgeInsets.zero,
+        decoration: BoxDecoration(
+            color: editorBg,
+            border: Border(
+                bottom: BorderSide(color: showWelcome ? PyvisColors.border : const Color(0xff393b40)))),
+        child: showWelcome
+            ? Row(children: tabs)
+            : Row(children: [
+                Expanded(
+                    child:
+                        SingleChildScrollView(scrollDirection: Axis.horizontal, child: Row(children: tabs))),
+                editorTabsMenu(),
+              ]));
+  }
 
   Future<void> emptyEditorAction(EmptyEditorAction action) async {
     final root = project;
-    final paths = action == EmptyEditorAction.recent
-        ? recentFiles
-        : files.map((f) => f.path).toList();
-    String label(String path) => root != null && p.isWithin(root, path)
-        ? p.relative(path, from: root)
-        : path;
+    final paths = action == EmptyEditorAction.recent ? recentFiles : files.map((f) => f.path).toList();
+    String label(String path) => root != null && p.isWithin(root, path) ? p.relative(path, from: root) : path;
     final entries = <({String label, VoidCallback run})>[
-      if (action == EmptyEditorAction.search ||
-          action == EmptyEditorAction.navigate) ...[
+      if (action == EmptyEditorAction.search || action == EmptyEditorAction.navigate) ...[
         (label: '打开项目…', run: pickProject),
         (label: '打开文件…', run: openPythonFile),
         (label: '新建 Python 文件…', run: createFile),
       ],
-      for (final path in paths)
-        (label: label(path), run: () => openFile(File(path))),
+      for (final path in paths) (label: label(path), run: () => openFile(File(path))),
     ];
     var query = '';
     await showDialog<void>(
@@ -4281,8 +3810,7 @@ class _EditorPageState extends State<EditorPage> {
               }
 
               final matches = entries.indexed
-                  .where((e) =>
-                      e.$2.label.toLowerCase().contains(query.toLowerCase()))
+                  .where((e) => e.$2.label.toLowerCase().contains(query.toLowerCase()))
                   .toList();
               return AlertDialog(
                   title: Text(action.label),
@@ -4292,8 +3820,7 @@ class _EditorPageState extends State<EditorPage> {
                       child: Column(children: [
                         TextField(
                             autofocus: true,
-                            decoration:
-                                const InputDecoration(hintText: '输入名称筛选'),
+                            decoration: const InputDecoration(hintText: '输入名称筛选'),
                             onChanged: (v) => refresh(() => query = v),
                             onSubmitted: (_) {
                               if (matches.isNotEmpty) choose(matches.first.$1);
@@ -4306,16 +3833,15 @@ class _EditorPageState extends State<EditorPage> {
                                     itemBuilder: (_, i) => ListTile(
                                         dense: true,
                                         title: Text(matches[i].$2.label,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis),
+                                            maxLines: 1, overflow: TextOverflow.ellipsis),
                                         onTap: () => choose(matches[i].$1))))
                       ])));
             }));
   }
 
   Future<void> openDroppedFiles(List<String> paths) async {
-    final pythonFiles = paths.where((path) =>
-        p.extension(path).toLowerCase() == '.py' && File(path).existsSync());
+    final pythonFiles =
+        paths.where((path) => p.extension(path).toLowerCase() == '.py' && File(path).existsSync());
     if (pythonFiles.isEmpty) {
       reportError('请拖入 Python 文件（.py）');
       return;
@@ -4327,10 +3853,7 @@ class _EditorPageState extends State<EditorPage> {
   }
 
   Widget codePane({bool inFlow = false, bool showTabs = true}) {
-    if (!inFlow &&
-        currentFile == null &&
-        documents.isEmpty &&
-        editor.text.isEmpty) {
+    if (!inFlow && currentFile == null && documents.isEmpty && editor.text.isEmpty) {
       return EmptyEditor(
           mac: macKeys,
           active: !welcome && editorTabActive,
@@ -4356,59 +3879,50 @@ class _EditorPageState extends State<EditorPage> {
                         notifier: notifier,
                         onSelected: onSelected,
                         onClosed: () => completionKeys.detach(notifier),
-                        width: (MediaQuery.sizeOf(context).width - 24)
-                            .clamp(200, 360)
-                            .toDouble());
+                        width: (MediaQuery.sizeOf(context).width - 24).clamp(200, 360).toDouble());
                   },
                   child: CodeEditor(
                       controller: editor,
-                      selectionDragBuilder:
-                          !widget.aiEnabled || reference == null
-                              ? null
-                              : (child) =>
-                                  draggableLearningReference(reference, child),
-                      wordWrap: softWrap,
+                      selectionDragBuilder: !widget.aiEnabled || reference == null
+                          ? null
+                          : (child) => draggableLearningReference(reference, child),
+                      wordWrap: editorPreferences.softWrap,
                       verticalScrollbarWidth: 0,
                       scrollbarBuilder: (context, child, details) =>
-                          axisDirectionToAxis(details.direction) ==
-                                  Axis.vertical
+                          axisDirectionToAxis(details.direction) == Axis.vertical
                               ? child
                               : Scrollbar(
                                   controller: details.controller,
-                                  scrollbarOrientation:
-                                      ScrollbarOrientation.bottom,
+                                  scrollbarOrientation: ScrollbarOrientation.bottom,
                                   child: child),
                       toolbarController: editorContextMenu,
                       shortcutsActivatorsBuilder: keymap,
                       chunkAnalyzer: const PythonChunkAnalyzer(),
-                      commentFormatter:
-                          DefaultCodeCommentFormatter(singleLinePrefix: '#'),
+                      commentFormatter: DefaultCodeCommentFormatter(singleLinePrefix: '#'),
                       paragraphDecorator: decorations,
                       focusNode: editorFocus,
-                      shortcutOverrideActions:
-                          !editorWritable ? {} : completionKeys.actions,
+                      shortcutOverrideActions: !editorWritable ? {} : completionKeys.actions,
                       scrollController: codeScroll,
-                      autocompleteSymbols: autoClosePairs,
+                      autocompleteSymbols: editorPreferences.autoClosePairs,
                       readOnly: fileBusy ||
                           checkingRun ||
                           formatting ||
                           (documents[currentFile]?.readOnly ?? false),
                       findController: finder,
-                      findBuilder: (context, controller, readOnly) =>
-                          EditorFindPanel(controller: controller),
+                      findBuilder: (context, controller, readOnly) => EditorFindPanel(controller: controller),
                       style: CodeEditorStyle(
                           fontFamily: 'JetBrains Mono',
                           fontHeight: 1.57,
                           textColor: PyvisColors.text,
                           backgroundColor: editorBg,
                           cursorColor: accent,
-                          cursorLineColor: highlightCurrentLine
+                          cursorLineColor: editorPreferences.highlightCurrentLine
                               ? const Color(0xff26282e)
                               : Colors.transparent,
-                          fontSize: editorFontSize,
-                          codeTheme: CodeHighlightTheme(languages: {
-                            'python': CodeHighlightThemeMode(mode: langPython)
-                          }, theme: pythonTokenTheme)),
+                          fontSize: editorPreferences.fontSize,
+                          codeTheme: CodeHighlightTheme(
+                              languages: {'python': CodeHighlightThemeMode(mode: langPython)},
+                              theme: pythonTokenTheme)),
                       indicatorBuilder: (context, editing, chunk, notifier) {
                         if (!identical(renderedLines, notifier)) {
                           renderedLines?.removeListener(updateHintGeometry);
@@ -4418,27 +3932,21 @@ class _EditorPageState extends State<EditorPage> {
                         final marker = inFlow ? graphSelectedLine : null;
                         return Row(key: gutterKey, children: [
                           const SizedBox(width: 12),
-                          if (showLineNumbers || inFlow)
+                          if (editorPreferences.lineNumbers || inFlow)
                             DefaultCodeLineNumber(
-                                key: ValueKey(
-                                    '$marker-$analysisGeneration-${diagnostics.hashCode}'),
-                                textStyle: const TextStyle(
-                                    color: muted,
-                                    fontFamily: 'JetBrains Mono',
-                                    fontSize: 13),
-                                customLineIndex2Text: (i) =>
-                                    marker == i + 1 ? '▶ ${i + 1}' : '${i + 1}',
+                                key: ValueKey('$marker-${inspectionTask.generation}-${diagnostics.hashCode}'),
+                                textStyle:
+                                    const TextStyle(color: muted, fontFamily: 'JetBrains Mono', fontSize: 13),
+                                customLineIndex2Text: (i) => marker == i + 1 ? '▶ ${i + 1}' : '${i + 1}',
                                 controller: editing,
                                 notifier: notifier),
                           DefaultCodeChunkIndicator(
                               controller: chunk,
                               notifier: notifier,
-                              painter: DefaultCodeChunkIndicatorPainter(
-                                  color: muted),
+                              painter: DefaultCodeChunkIndicatorPainter(color: muted),
                               width: 18),
                           const SizedBox(width: 4),
-                          const VerticalDivider(
-                              width: 1, thickness: 1, color: Color(0xff34353a)),
+                          const VerticalDivider(width: 1, thickness: 1, color: Color(0xff34353a)),
                         ]);
                       })))),
           if (miniMapVisible)
@@ -4452,8 +3960,7 @@ class _EditorPageState extends State<EditorPage> {
           InspectionStripe(
               scrollController: codeScroll.verticalScroller,
               geometry: hintGeometry,
-              diagnostics:
-                  diagnostics.where((d) => d['file'] == currentFile).toList(),
+              diagnostics: fileDiagnostics,
               lineCount: editor.text.split('\n').length,
               onSelect: locateDiagnostic),
         ]),
@@ -4474,18 +3981,13 @@ class _EditorPageState extends State<EditorPage> {
                       child: Padding(
                           padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
                           child: Row(mainAxisSize: MainAxisSize.min, children: [
-                            const Icon(Icons.info_outline,
-                                size: 16, color: PyvisColors.accent),
+                            const Icon(Icons.info_outline, size: 16, color: PyvisColors.accent),
                             const SizedBox(width: 8),
-                            Flexible(
-                                child: Semantics(
-                                    liveRegion: true,
-                                    child: Text(renameHint!))),
+                            Flexible(child: Semantics(liveRegion: true, child: Text(renameHint!))),
                             IconButton(
                                 tooltip: '关闭提示',
                                 iconSize: 14,
-                                onPressed: () =>
-                                    setState(() => renameHint = null),
+                                onPressed: () => setState(() => renameHint = null),
                                 icon: const Icon(Icons.close))
                           ]))))),
         Positioned(
@@ -4500,10 +4002,7 @@ class _EditorPageState extends State<EditorPage> {
                         child: Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 6),
                             child: Icon(Icons.auto_awesome_outlined,
-                                size: 13,
-                                color: inlineModel.status.contains('不可用')
-                                    ? muted
-                                    : accent)))),
+                                size: 13, color: inlineModel.status.contains('不可用') ? muted : accent)))),
               codeCheckBar(),
             ])),
       ])),
@@ -4516,13 +4015,6 @@ class _EditorPageState extends State<EditorPage> {
       builder: (context, _) {
         if (!editorFocus.hasFocus) return const SizedBox.shrink();
         final canEdit = editorWritable && !editor.isComposing;
-        void changeHistory(VoidCallback change) {
-          editorContextMenu.hide(context);
-          completionPopup.dismiss();
-          decorations.dismissInline();
-          change();
-        }
-
         return CodeEditorTapRegion(
             child: TapRegion(
                 groupId: completionPopup,
@@ -4536,21 +4028,20 @@ class _EditorPageState extends State<EditorPage> {
                                   key: const ValueKey('android-virtual-undo'),
                                   tooltip: '撤回',
                                   onPressed: canEdit && editor.canUndo
-                                      ? () => changeHistory(editor.undo)
+                                      ? () => changeHistory(context, editor.undo)
                                       : null,
                                   icon: const Icon(Icons.undo, size: 20)),
                               IconButton(
                                   key: const ValueKey('android-virtual-redo'),
                                   tooltip: '恢复',
                                   onPressed: canEdit && editor.canRedo
-                                      ? () => changeHistory(editor.redo)
+                                      ? () => changeHistory(context, editor.redo)
                                       : null,
                                   icon: const Icon(Icons.redo, size: 20)),
                               const Spacer(),
                               TextButton.icon(
                                   key: const ValueKey('android-virtual-tab'),
-                                  style: TextButton.styleFrom(
-                                      minimumSize: const Size(76, 48)),
+                                  style: TextButton.styleFrom(minimumSize: const Size(76, 48)),
                                   onPressed: canEdit
                                       ? () {
                                           editorContextMenu.hide(context);
@@ -4580,8 +4071,7 @@ class _EditorPageState extends State<EditorPage> {
         finder.dispose();
         decorations.dispose();
         editorServicesReady = false;
-        editor = CodeLineEditingController(
-            options: const CodeLineOptions(indentSize: 4));
+        editor = CodeLineEditingController(options: const CodeLineOptions(indentSize: 4));
         _lastText = '';
         currentFile = null;
         entry = null;
@@ -4602,34 +4092,26 @@ class _EditorPageState extends State<EditorPage> {
 
   Widget consolePane() => DecoratedBox(
       decoration: const BoxDecoration(
-          color: PyvisColors.background,
-          border: Border(top: BorderSide(color: PyvisColors.border))),
+          color: PyvisColors.background, border: Border(top: BorderSide(color: PyvisColors.border))),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         SizedBox(
             height: 32,
             child: Row(children: [
               const SizedBox(width: 12),
-              const Text('控制台',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+              const Text('控制台', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
               if (prompt != null)
                 const Padding(
                     padding: EdgeInsets.only(left: 10),
-                    child: Text('等待输入',
-                        style: TextStyle(color: accent, fontSize: 11))),
+                    child: Text('等待输入', style: TextStyle(color: accent, fontSize: 11))),
               const Spacer(),
               ib('hide', '隐藏控制台', toggleConsole),
               const SizedBox(width: 6)
             ])),
         Expanded(
             child: SingleChildScrollView(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                child: SelectableText(
-                    console.isNotEmpty ? console.displayText : '暂无输出',
-                    style: const TextStyle(
-                        fontSize: 13,
-                        height: 1.5,
-                        fontFamily: 'JetBrains Mono')))),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                child: SelectableText(console.isNotEmpty ? console.displayText : '暂无输出',
+                    style: const TextStyle(fontSize: 13, height: 1.5, fontFamily: 'JetBrains Mono')))),
         if (prompt != null)
           Padding(
               padding: const EdgeInsets.fromLTRB(12, 2, 6, 4),
@@ -4637,9 +4119,7 @@ class _EditorPageState extends State<EditorPage> {
                 Flexible(
                     flex: 2,
                     child: Text(prompt!,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 13))),
+                        maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13))),
                 const SizedBox(width: 8),
                 Expanded(
                     flex: 3,
@@ -4647,8 +4127,7 @@ class _EditorPageState extends State<EditorPage> {
                         controller: input,
                         autofocus: true,
                         onSubmitted: sendInput,
-                        decoration: const InputDecoration(
-                            isDense: true, hintText: '输入后回车'))),
+                        decoration: const InputDecoration(isDense: true, hintText: '输入后回车'))),
                 IconButton(
                     onPressed: () => sendInput(input.text),
                     tooltip: '提交输入',
@@ -4676,15 +4155,12 @@ class _EditorPageState extends State<EditorPage> {
         Wrap(spacing: 4, runSpacing: 4, children: [
           for (var i = 0; i < frames.length; i++)
             ChoiceChip(
-                label: Text(frames[i]['name'] == '<module>'
-                    ? '主程序'
-                    : '${frames[i]['name']} #${frames[i]['id']}'),
-                selected: i ==
-                    (selectedFrame < 0 ? frames.length - 1 : selectedFrame),
+                label: Text(
+                    frames[i]['name'] == '<module>' ? '主程序' : '${frames[i]['name']} #${frames[i]['id']}'),
+                selected: i == (selectedFrame < 0 ? frames.length - 1 : selectedFrame),
                 onSelected: (_) => setState(() => selectedFrame = i))
         ]),
-      if (scope.isEmpty)
-        const Text('当前作用域尚未绑定变量', style: TextStyle(fontSize: 12, color: muted)),
+      if (scope.isEmpty) const Text('当前作用域尚未绑定变量', style: TextStyle(fontSize: 12, color: muted)),
       for (final binding in scope.entries)
         Builder(builder: (context) {
           final value = binding.value;
@@ -4693,8 +4169,7 @@ class _EditorPageState extends State<EditorPage> {
           final summary = valueSummary(value, heap);
           final ref = value is Map ? value['ref'] as String? : null;
           final aliases = references[ref] ?? [];
-          final openable =
-              valueEntries(value, heap).isNotEmpty || summary.length > 72;
+          final openable = valueEntries(value, heap).isNotEmpty || summary.length > 72;
           final row = Padding(
               padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 3),
               child: Row(children: [
@@ -4709,21 +4184,16 @@ class _EditorPageState extends State<EditorPage> {
                     child: Text(summary,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                            fontSize: 12, fontFamily: 'JetBrains Mono'))),
+                        style: const TextStyle(fontSize: 12, fontFamily: 'JetBrains Mono'))),
                 if (aliases.length > 1)
                   Tooltip(
                       message: '${aliases.join('、')} 引用同一对象',
                       child: const Icon(Icons.link, size: 15, color: muted)),
-                if (openable)
-                  const Icon(Icons.chevron_right, size: 16, color: muted)
+                if (openable) const Icon(Icons.chevron_right, size: 16, color: muted)
               ]));
           return Column(children: [
             if (openable)
-              InkWell(
-                  onTap: () =>
-                      RuntimeValueView(value: sceneValue).inspect(context),
-                  child: row)
+              InkWell(onTap: () => RuntimeValueView(value: sceneValue).inspect(context), child: row)
             else
               row,
             const Divider(height: 1),
@@ -4736,7 +4206,11 @@ class _EditorPageState extends State<EditorPage> {
     final stops = playbackStops;
     final index = recording.stopInsertionIndex(cursor) - 1;
     final canStep = (stops.isNotEmpty && stops.last > cursor) || canAdvanceDemo;
-    final count = index < 0 ? '尚未执行' : '${index + 1} / ${stops.length} 步';
+    final count = index < 0
+        ? '尚未执行'
+        : running && demo
+            ? '第 ${index + 1} 步'
+            : '${index + 1} / ${stops.length} 步';
     final timeline = Row(children: [
       Expanded(
           child: Slider(
@@ -4744,8 +4218,7 @@ class _EditorPageState extends State<EditorPage> {
               max: (stops.length - 1).clamp(1, 1 << 30).toDouble(),
               onChanged: stops.length < 2 || (running && !demo)
                   ? null
-                  : (value) =>
-                      seek(stops[value.round().clamp(0, stops.length - 1)]))),
+                  : (value) => seek(stops[value.round().clamp(0, stops.length - 1)]))),
       Text(count, style: const TextStyle(color: muted, fontSize: 11))
     ]);
     final controls = Row(mainAxisSize: MainAxisSize.min, children: [
@@ -4755,11 +4228,9 @@ class _EditorPageState extends State<EditorPage> {
           icon: const Icon(Icons.skip_previous, size: 20)),
       IconButton(
           tooltip: playing ? '暂停' : '播放',
-          onPressed: playing || canStep || (!running && stops.isNotEmpty)
-              ? togglePlay
-              : null,
-          icon:
-              Icon(playing ? Icons.pause_circle : Icons.play_circle, size: 26)),
+          onPressed:
+              prompt == null && (playing || canStep || (!running && stops.isNotEmpty)) ? togglePlay : null,
+          icon: Icon(playing ? Icons.pause_circle : Icons.play_circle, size: 26)),
       Tooltip(
           message: '下一步',
           child: TextButton.icon(
@@ -4772,8 +4243,8 @@ class _EditorPageState extends State<EditorPage> {
           items: [.25, .5, 1.0, 2.0, 4.0]
               .map((v) => DropdownMenuItem(
                   value: v,
-                  child: Text('${v.toStringAsFixed(v == .25 ? 2 : 1)}×',
-                      style: const TextStyle(fontSize: 11))))
+                  child:
+                      Text('${v.toStringAsFixed(v == .25 ? 2 : 1)}×', style: const TextStyle(fontSize: 11))))
               .toList(),
           onChanged: (v) {
             if (v == null) return;
@@ -4783,32 +4254,25 @@ class _EditorPageState extends State<EditorPage> {
     ]);
     return Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
-        decoration: const BoxDecoration(
-            color: panel,
-            border: Border(top: BorderSide(color: PyvisColors.border))),
+        decoration:
+            const BoxDecoration(color: panel, border: Border(top: BorderSide(color: PyvisColors.border))),
         child: LayoutBuilder(
             builder: (_, size) => size.maxWidth >= 540
-                ? Row(children: [
-                    controls,
-                    const SizedBox(width: 12),
-                    Expanded(child: timeline)
-                  ])
+                ? Row(children: [controls, const SizedBox(width: 12), Expanded(child: timeline)])
                 : Column(children: [timeline, controls])));
   }
 
-  String explain(dynamic type) => switch (type) {
-        'IndexError' => '访问的位置超出了容器范围。回看出错前的列表长度，并检查索引是否从 0 开始。',
-        'NameError' => '当前作用域找不到这个名称。检查拼写、赋值顺序，以及变量是否定义在另一个函数里。',
-        'TypeError' => '这次操作接收到的类型不符合要求。查看参与运算的实际值及类型。',
-        'ZeroDivisionError' => '除数为 0。回看除数的来源，检查计算或输入。',
-        'KeyError' => '字典中没有这个键。查看出错步骤的字典内容和键的类型。',
-        'SyntaxError' ||
-        'IndentationError' =>
-          'Python 无法解析这段代码。检查标记位置及上一行的冒号、括号和缩进。',
-        'RecursionError' => '函数调用层数过深。检查递归是否能到达结束条件。',
-        'RecordingLimit' => '已保留达到上限前的执行记录。缩短循环或分段运行后再观察。',
-        _ => '结合调用栈和出错前的实际值检查这次操作。原始异常信息显示在上方。'
-      };
+  String explain(dynamic type) => pythonHint(type) ?? '结合调用栈和出错前的实际值检查这次操作。原始异常信息显示在上方。';
+}
+
+class _WelcomeBrand extends StatelessWidget {
+  const _WelcomeBrand();
+  @override
+  Widget build(BuildContext context) => Row(mainAxisSize: MainAxisSize.min, children: [
+        Image.asset('assets/ide/pyvis.png', width: 22, height: 22),
+        const SizedBox(width: 8),
+        const Text('Pyvis', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
+      ]);
 }
 
 class _FlowSourceHeader extends StatelessWidget {
@@ -4821,8 +4285,7 @@ class _FlowSourceHeader extends StatelessWidget {
       height: 38,
       padding: const EdgeInsets.symmetric(horizontal: 11),
       decoration: const BoxDecoration(
-          color: Color(0xff23262c),
-          border: Border(bottom: BorderSide(color: PyvisColors.border))),
+          color: Color(0xff23262c), border: Border(bottom: BorderSide(color: PyvisColors.border))),
       child: Row(children: [
         const Icon(Icons.code, size: 16, color: Color(0xffa5c7ff)),
         const SizedBox(width: 7),
@@ -4830,11 +4293,8 @@ class _FlowSourceHeader extends StatelessWidget {
             child: Text(file,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                    fontSize: 13, fontWeight: FontWeight.w600))),
-        if (snapshot)
-          const Text('运行时源码',
-              style: TextStyle(fontSize: 11, color: Color(0xffa9b1bf)))
+                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600))),
+        if (snapshot) const Text('运行时源码', style: TextStyle(fontSize: 11, color: Color(0xffa9b1bf)))
       ]));
 }
 
@@ -4843,11 +4303,7 @@ class _RecordedSource extends StatefulWidget {
   final int? line, inspectedLine;
 
   const _RecordedSource(
-      {super.key,
-      required this.file,
-      required this.source,
-      required this.line,
-      this.inspectedLine});
+      {super.key, required this.file, required this.source, required this.line, this.inspectedLine});
 
   @override
   State<_RecordedSource> createState() => _RecordedSourceState();
@@ -4898,10 +4354,8 @@ class _RecordedSourceState extends State<_RecordedSource> {
       final top = (line - 1) * extent;
       final position = vertical.position;
       if (top < position.pixels + extent ||
-          top + extent >
-              position.pixels + position.viewportDimension - extent) {
-        vertical
-            .jumpTo((top - extent * 3).clamp(0.0, position.maxScrollExtent));
+          top + extent > position.pixels + position.viewportDimension - extent) {
+        vertical.jumpTo((top - extent * 3).clamp(0.0, position.maxScrollExtent));
       }
     });
   }
@@ -4922,14 +4376,12 @@ class _RecordedSourceState extends State<_RecordedSource> {
             child: LayoutBuilder(
                 builder: (_, size) => Scrollbar(
                     controller: horizontal,
-                    notificationPredicate: (notice) =>
-                        notice.metrics.axis == Axis.horizontal,
+                    notificationPredicate: (notice) => notice.metrics.axis == Axis.horizontal,
                     child: SingleChildScrollView(
                         scrollDirection: Axis.horizontal,
                         controller: horizontal,
                         child: SizedBox(
-                            width:
-                                lineWidth.clamp(size.maxWidth, double.infinity),
+                            width: lineWidth.clamp(size.maxWidth, double.infinity),
                             height: size.maxHeight,
                             child: ListView.builder(
                                 controller: vertical,
@@ -4937,8 +4389,7 @@ class _RecordedSourceState extends State<_RecordedSource> {
                                 itemCount: lines.length,
                                 itemBuilder: (_, index) {
                                   final active = widget.line == index + 1;
-                                  final inspected =
-                                      widget.inspectedLine == index + 1;
+                                  final inspected = widget.inspectedLine == index + 1;
                                   return Container(
                                       color: active
                                           ? const Color(0xff244238)
@@ -4953,26 +4404,19 @@ class _RecordedSourceState extends State<_RecordedSource> {
                                                 textAlign: TextAlign.right,
                                                 style: TextStyle(
                                                     color: active
-                                                        ? const Color(
-                                                            0xff83dfbb)
-                                                        : const Color(
-                                                            0xffa1a8b4),
+                                                        ? const Color(0xff83dfbb)
+                                                        : const Color(0xffa1a8b4),
                                                     fontSize: 12,
-                                                    fontFamily:
-                                                        'JetBrains Mono'))),
+                                                    fontFamily: 'JetBrains Mono'))),
                                         const SizedBox(width: 8),
-                                        const VerticalDivider(
-                                            width: 1,
-                                            color: PyvisColors.border),
+                                        const VerticalDivider(width: 1, color: PyvisColors.border),
                                         const SizedBox(width: 9),
                                         Expanded(
                                             child: Text(lines[index],
                                                 maxLines: 1,
                                                 softWrap: false,
                                                 style: const TextStyle(
-                                                    fontSize: 12,
-                                                    fontFamily:
-                                                        'JetBrains Mono')))
+                                                    fontSize: 12, fontFamily: 'JetBrains Mono')))
                                       ]));
                                 })))))),
       ]));

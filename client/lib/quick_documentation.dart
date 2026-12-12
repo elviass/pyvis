@@ -53,8 +53,7 @@ class QuickDocumentation extends StatelessWidget {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          for (final (index, document)
-                              in documents.indexed) ...[
+                          for (final (index, document) in documents.indexed) ...[
                             if (index > 0) const Divider(height: 28),
                             _DocumentationEntry(document),
                           ],
@@ -78,22 +77,17 @@ class _DocumentationEntry extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final name = document['name']?.toString() ?? '';
-    final signatures =
-        (document['signatures'] as List? ?? []).whereType<String>();
-    final body =
-        (document['body'] ?? document['text'] ?? '').toString().trimRight();
-    final declaration = signatures.isEmpty
-        ? document['description']?.toString() ?? ''
-        : signatures.join('\n');
+    final signatures = (document['signatures'] as List? ?? []).whereType<String>();
+    final body = (document['body'] ?? document['text'] ?? '').toString().trimRight();
+    final declaration =
+        signatures.isEmpty ? document['description']?.toString() ?? '' : signatures.join('\n');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (name.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
-            child: Text(name,
-                style:
-                    const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+            child: Text(name, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
           ),
         if (declaration.isNotEmpty)
           Container(

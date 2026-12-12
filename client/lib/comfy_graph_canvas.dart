@@ -5,8 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
-typedef GraphCanvasBuilder = Widget Function(BuildContext context,
-    Map<String, dynamic> scene, ValueChanged<Map> onEvent);
+typedef GraphCanvasBuilder = Widget Function(
+    BuildContext context, Map<String, dynamic> scene, ValueChanged<Map> onEvent);
 
 /// Keeps WebView2's translated wheel events separate from trackpad gestures.
 class GraphTrackpad extends StatefulWidget {
@@ -62,22 +62,15 @@ class ComfyGraphAssets {
     var html = await rootBundle.loadString('assets/graph/index.html');
     for (final name in ['vendor/litegraph.css', 'style.css']) {
       final css = await rootBundle.loadString('assets/graph/$name');
-      html = html.replaceFirst(
-          '<link rel="stylesheet" href="$name">', '<style>$css</style>');
+      html = html.replaceFirst('<link rel="stylesheet" href="$name">', '<style>$css</style>');
     }
-    for (final name in [
-      'vendor/litegraph.umd.js',
-      'model.js',
-      'routing.js',
-      'touch.js',
-      'canvas.js'
-    ]) {
+    for (final name in ['vendor/litegraph.umd.js', 'model.js', 'routing.js', 'touch.js', 'canvas.js']) {
       final js = await rootBundle.loadString('assets/graph/$name');
       html = html.replaceFirst('<script src="$name"></script>',
           '<script nonce="pyvis-local">${js.replaceAll('</script', r'<\/script')}</script>');
     }
-    return html.replaceFirst("script-src 'self' 'unsafe-eval'",
-        "script-src 'nonce-pyvis-local' 'unsafe-eval'");
+    return html.replaceFirst(
+        "script-src 'self' 'unsafe-eval'", "script-src 'nonce-pyvis-local' 'unsafe-eval'");
   }
 }
 
@@ -85,8 +78,7 @@ class ComfyGraphAssets {
 class ComfyGraphCanvas extends StatefulWidget {
   final Map<String, dynamic> scene;
   final ValueChanged<Map> onEvent;
-  const ComfyGraphCanvas(
-      {super.key, required this.scene, required this.onEvent});
+  const ComfyGraphCanvas({super.key, required this.scene, required this.onEvent});
   @override
   State<ComfyGraphCanvas> createState() => _ComfyGraphCanvasState();
 }
@@ -155,8 +147,7 @@ class _ComfyGraphCanvasState extends State<ComfyGraphCanvas> {
         if (nativeMac) {
           await nativeChannel.invokeMethod<void>('render', data);
         } else {
-          await controller!
-              .evaluateJavascript(source: 'window.PyvisCanvas.receive($data);');
+          await controller!.evaluateJavascript(source: 'window.PyvisCanvas.receive($data);');
         }
       }
     } catch (error) {
@@ -166,14 +157,12 @@ class _ComfyGraphCanvasState extends State<ComfyGraphCanvas> {
     }
   }
 
-  Future<void> sendTrackpad(String method,
-      [List<double> arguments = const []]) async {
+  Future<void> sendTrackpad(String method, [List<double> arguments = const []]) async {
     final webView = controller;
     if (!ready || webView == null) return;
     final args = jsonEncode(arguments);
     try {
-      await webView.evaluateJavascript(
-          source: 'window.PyvisCanvas?.$method(...$args);');
+      await webView.evaluateJavascript(source: 'window.PyvisCanvas?.$method(...$args);');
     } catch (error) {
       if (mounted) widget.onEvent({'action': 'error', 'message': '$error'});
     }
@@ -218,9 +207,7 @@ class _ComfyGraphCanvasState extends State<ComfyGraphCanvas> {
               value.addJavaScriptHandler(
                   handlerName: 'graph',
                   callback: (arguments) {
-                    if (!mounted ||
-                        arguments.isEmpty ||
-                        arguments.first is! Map) {
+                    if (!mounted || arguments.isEmpty || arguments.first is! Map) {
                       return null;
                     }
                     event(Map<String, dynamic>.from(arguments.first as Map));
@@ -230,8 +217,7 @@ class _ComfyGraphCanvasState extends State<ComfyGraphCanvas> {
             onLoadStop: (value, url) async {
               // The native bridge may become ready after the scripts' initial ready event.
               if (!mounted) return;
-              final loaded = await value.evaluateJavascript(
-                  source: 'Boolean(window.PyvisCanvas)');
+              final loaded = await value.evaluateJavascript(source: 'Boolean(window.PyvisCanvas)');
               if (!mounted) return;
               if (loaded == true) {
                 event({'action': 'ready'});
@@ -252,10 +238,9 @@ class _ComfyGraphCanvasState extends State<ComfyGraphCanvas> {
         return windows
             ? GraphTrackpad(
                 onStart: () => sendTrackpad('beginWindowsTrackpad'),
-                onZoom: (anchor, scale) => sendTrackpad(
-                    'zoomWindowsTrackpad', [anchor.dx, anchor.dy, scale]),
-                onPan: (anchor, delta) => sendTrackpad(
-                    'panTrackpad', [anchor.dx, anchor.dy, delta.dx, delta.dy]),
+                onZoom: (anchor, scale) => sendTrackpad('zoomWindowsTrackpad', [anchor.dx, anchor.dy, scale]),
+                onPan: (anchor, delta) =>
+                    sendTrackpad('panTrackpad', [anchor.dx, anchor.dy, delta.dx, delta.dy]),
                 onEnd: () => sendTrackpad('endWindowsTrackpad'),
                 child: webView)
             : webView;

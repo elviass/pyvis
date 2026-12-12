@@ -91,6 +91,30 @@ class WorkerTests(unittest.TestCase):
                         process.kill()
                     reader.join(timeout=5)
 
+    def test_streamed_sequences_match_uncached_snapshots(self):
+        from pyvis_runtime.engine import Snapshot
+        from pyvis_runtime.__main__ import HeapDelta
+
+        normal, streaming = Snapshot(), Snapshot()
+        streaming.reuse_sequences = True
+        baseline, compact = HeapDelta(), HeapDelta(immutable=True)
+        items = list(range(110))
+
+        def compare():
+            saved = normal.capture([], (items,))
+            streamed = streaming.capture([], (items,))
+            self.assertEqual(json.dumps(baseline.event(saved)), json.dumps(compact.event(streamed)))
+            return streamed['heap']['o1']
+
+        first = compare()
+        self.assertIs(first, compare())
+        items.append(110)
+        self.assertIsNot(first, compare())
+        for value in (False, 0, -0.0, 0.0, 1 << 4096, 1, items, None):
+            items[0] = value
+            compare()
+            compare()
+
     def test_compact_heap_reuses_only_the_previous_snapshot(self):
         from pyvis_runtime.__main__ import HeapDelta
 

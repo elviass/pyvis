@@ -1,13 +1,46 @@
+import ast
 import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
-from pyvis_runtime.blueprint import code_graph
+from pyvis_runtime.blueprint import GraphBuilder, code_graph
 
 
 class BlueprintTests(unittest.TestCase):
+    def test_source_excerpt_preserves_utf8_columns_and_parser_line_endings(self):
+        source = '名称 = (\r\n    "前\u2028后" + \r    "尾"\n)\n# comment\n未 = ' + repr('字' * 450)
+        tree = ast.parse(source)
+        builder = GraphBuilder(source)
+        for node in ast.walk(tree):
+            with self.subTest(node=type(node).__name__):
+                self.assertEqual(builder.text(node), (ast.get_source_segment(source, node) or '')[:400])
+
+    def test_interactive_line_lookup_matches_full_views_across_scopes(self):
+        source = 'def double(n): return n * 2\nx = double(4)\nprint(x)\n'
+        expected = code_graph(source)['line_views']
+        builder = GraphBuilder(source)
+        graph = builder.build('interactive')
+        self.assertEqual(graph['line_views'], [
+            {'scope': v['scope'], 'line': v['line']} for v in expected])
+        for view in [*reversed(expected), *expected]:
+            self.assertEqual(builder.line_views((view['scope'], view['line'])), [view])
+        self.assertEqual(builder.line_views(('main', 999)), [])
+
+    def test_later_reads_are_scoped_and_exclude_same_line_loads(self):
+        from pyvis_runtime.blueprint_liveness import needed_after
+
+        source = ('if flag: x = 1\nprint(x)\nif other: y = 1; print(y)\n'
+                  'def inner():\n    if flag: y = 2\n    print(y)\n')
+        builder = GraphBuilder(source)
+        builder.build('interactive')
+        body = builder.scope_bodies['main']
+        self.assertIn('x', needed_after(builder, body[0]))
+        self.assertNotIn('y', needed_after(builder, body[2]))
+        builder.scope = 'main/inner@4'
+        self.assertIn('y', needed_after(builder, body[3].body[0]))
+
     def test_mobile_views_match_full_graph(self):
         source = 'def twice(n):\n    return n * 2\nvalue = twice(5)\n'
         full = code_graph(source)
@@ -43,6 +76,20 @@ class BlueprintTests(unittest.TestCase):
         incoming = [e for e in references if e['to'] == merged['id']]
         self.assertEqual({e['label'] for e in incoming}, {'成立时', '不成立时'})
         self.assertTrue(any(e['from'] == merged['id'] and nodes[e['to']]['kind'] == 'read' and nodes[e['to']].get('symbol') == 'b' for e in references))
+
+    def test_for_iterable_reads_binding_before_loop_target(self):
+        graph = code_graph('i=3\nfor i in range(i):\n    print(i)\nprint(i)\n')
+        nodes = {n['id']: n for n in graph['nodes']}
+        read = next(n for n in nodes.values() if n['kind']=='read' and n['line']==2 and n['symbol']=='i')
+        source = next(nodes[e['from']] for e in graph['edges'] if e['to']==read['id'] and e['kind']=='binding')
+        self.assertEqual((source['kind'], source['line']), ('symbol', 1))
+
+    def test_chain_result_is_not_repeated_on_intermediate_operators(self):
+        for expr in ('a < b < c', 'a and b and c'):
+            graph = code_graph('answer = ' + expr)
+            ops = [n for n in graph['nodes'] if n['kind']=='operator']
+            self.assertGreater(len(ops), 1)
+            self.assertEqual([n['id'] for n in ops if 'span' in n], [ops[-1]['id']])
 
     def test_loop_variables_have_initial_values_and_feedback_for_later_iterations(self):
         graph = code_graph('i=0\nwhile i<3:\n    i=i+1\nprint(i)\n')

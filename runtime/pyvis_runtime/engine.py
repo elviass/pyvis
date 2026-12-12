@@ -92,20 +92,25 @@ class Snapshot:
     def __init__(self):
         self.objects = {}
         self.counter = 0
+        # Only the streaming worker treats emitted snapshots as read-only.
+        self.reuse_sequences = False
+        self._sequences = {}
 
     def capture(self, frames, extra=()):
         heap = {}
         remaining = [500]
+        sequences = {} if self.reuse_sequences else None
 
         def value(obj, depth=0):
-            kind = type.__getattribute__(type(obj), '__name__')
-            if type(obj) in (str, int, float, bool, type(None)):
-                if type(obj) is str:
-                    obj = obj[:2000]
-                if type(obj) is float and (obj != obj or abs(obj) == float('inf')):
+            cls = type(obj)
+            if cls is int:
+                return {'type': 'int', 'value': obj if obj.bit_length() <= 4096 else '<大整数>'}
+            if cls is str:
+                return {'type': 'str', 'value': obj[:2000]}
+            kind = type.__getattribute__(cls, '__name__')
+            if cls in (str, int, float, bool, type(None)):
+                if cls is float and (obj != obj or abs(obj) == float('inf')):
                     obj = str(obj)
-                if type(obj) is int and obj.bit_length() > 4096:
-                    obj = '<大整数>'
                 return {'type': kind, 'value': obj}
             address = id(obj)
             registered = self.objects.get(address)
@@ -136,29 +141,42 @@ class Snapshot:
             if depth >= 6:
                 entry['truncated'] = True
                 return ref
-            if type(obj) in (list, tuple, set, frozenset):
-                entry['items'] = [value(x, depth + 1) for x in islice(obj, 100)]
+            if cls in (list, tuple, set, frozenset):
+                items = islice(obj, 100)
+                if sequences is not None and (cls is list or cls is tuple) and len(obj) >= 8:
+                    # Freeze the visible prefix before comparing. Never compare
+                    # learner objects or conflate booleans and integers.
+                    prefix = obj[:100]
+                    if all(type(x) is int and x.bit_length() <= 4096 for x in prefix):
+                        items = prefix
+                        previous = self._sequences.get(oid)
+                        if previous and previous[0] == items and previous[1]['length'] == len(obj):
+                            heap[oid] = previous[1]
+                            sequences[oid] = previous
+                            return ref
+                        sequences[oid] = (items, entry)
+                entry['items'] = [value(x, depth + 1) for x in items]
                 entry['length'] = len(obj)
                 entry['truncated'] = len(obj) > 100
-            elif type(obj) is dict:
+            elif cls is dict:
                 entry['entries'] = [[value(k, depth+1), value(v, depth+1)]
                                     for k, v in islice(obj.items(), 100)]
                 entry['length'] = len(obj)
-            elif type(obj) is types.FunctionType:
+            elif cls is types.FunctionType:
                 entry['name'] = obj.__name__
                 entry['parameters'] = list(obj.__code__.co_varnames[:obj.__code__.co_argcount])
-            elif type(obj) is type:
+            elif cls is type:
                 entry['name'] = type.__getattribute__(obj, '__name__')
-            elif type(obj) is not Output:
+            elif cls is not Output:
                 # The console wrapper points back to this recorder and its live snapshot.
                 # Do not run properties, custom repr or custom attribute access.
                 attrs = {}
-                for base in type.__getattribute__(type(obj), '__mro__'):
+                for base in type.__getattribute__(cls, '__mro__'):
                     descriptor = type.__getattribute__(base, '__dict__').get('__dict__')
                     if descriptor is not None:
                         if type(descriptor) in (types.GetSetDescriptorType, types.MemberDescriptorType):
                             try:
-                                attrs = descriptor.__get__(obj, type(obj))
+                                attrs = descriptor.__get__(obj, cls)
                             except (AttributeError, TypeError):
                                 pass
                         break
@@ -179,6 +197,10 @@ class Snapshot:
                            'file': frame.f_code.co_filename, 'line': frame.f_lineno,
                            'locals': scope})
         extras = [value(obj) for obj in extra]
+        # Release the recursive closure and its heap between trace events.
+        del value
+        if sequences is not None:
+            self._sequences = sequences
         return {'frames': result, 'heap': heap, 'values': extras}
 
 
@@ -290,15 +312,18 @@ class Recorder:
         if line == end_line and line <= len(source_lines):
             excerpt = source_lines[line-1][col:end_col].decode('utf-8')
         operands = []
-        for child in self.expression_info.get((frame.f_code.co_filename, line, col, end_line, end_col), []):
-            value = child.get('literal')
-            pending = self.pending.get(id(frame), {})
-            value = pending.get('operand_values', {}).get(tuple(child['span']), value)
-            if value is not None:
-                operands.append({'label': child['text'], 'value': value})
+        location = (frame.f_code.co_filename, line, col, end_line, end_col)
+        children = self.expression_info.get(location)
+        if children:
+            pending = self.pending.get(id(frame))
+            values = pending['operand_values'] if pending is not None else {}
+            for child in children:
+                value = values.get(child['span'], child.get('literal'))
+                if value is not None:
+                    operands.append({'label': child['text'], 'value': value})
         event = self.emit('expression', frame, span=[line, col, end_line, end_col], operands=operands,
                   expression=expression, expression_text=excerpt,
-                  operators=self.expression_operators.get((frame.f_code.co_filename, line, col, end_line, end_col), []),
+                  operators=self.expression_operators.get(location, []),
                   _values=(result,))
         pending = self.pending.get(id(frame))
         if pending is not None and event is not None:
@@ -349,7 +374,7 @@ class Recorder:
             before = self.snapshot.capture(self.frames)
             self.pending[id(frame)] = {
                 'line': line, 'column': info.get('column'), 'type': info.get('type', 'Statement'),
-                'code': info.get('code', self.source_lines[frame.f_code.co_filename][line-1].strip()),
+                'code': info['code'] if info else self.source_lines[frame.f_code.co_filename][line-1].strip(),
                 'before': before, 'operations': [], 'operand_values': {}, 'start_seq': self.event_count,
                 'assigned_names': info.get('assigned_names', []),
                 'body_range': info.get('body_range'),
@@ -517,7 +542,7 @@ class Recorder:
             if children:
                 info = []
                 for child in children:
-                    item = {'span': [child.lineno, child.col_offset, child.end_lineno, child.end_col_offset], 'text': segment(child)}
+                    item = {'span': (child.lineno, child.col_offset, child.end_lineno, child.end_col_offset), 'text': segment(child)}
                     if isinstance(child, ast.Constant) and type(child.value) in (int, float, str, bool, type(None)):
                         literal = child.value
                         if type(literal) is float and (literal != literal or abs(literal) == float('inf')):
@@ -530,7 +555,7 @@ class Recorder:
                 names = [part.id for target in targets for part in ast.walk(target)
                          if isinstance(part, ast.Name) and isinstance(part.ctx, ast.Store)]
                 info = {'type': type(node).__name__, 'assigned_names': names,
-                        'line': node.lineno, 'column': node.col_offset, 'code': segment(node)}
+                        'line': node.lineno, 'column': node.col_offset}
                 if isinstance(node, (ast.If, ast.While, ast.For, ast.AsyncFor)):
                     info['body_range'] = [node.body[0].lineno, node.body[-1].end_lineno]
                 if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
@@ -544,6 +569,8 @@ class Recorder:
                 end = max(node.lineno, body[0].lineno - 1) if isinstance(body, list) and body else node.end_lineno
                 if isinstance(body, list) and body:
                     info['code'] = source_lines[node.lineno-1].strip()
+                else:
+                    info['code'] = segment(node)
                 for line in range(node.lineno, end + 1):
                     self.statements.setdefault((filename, line), info)
         tree = Instrument(self.hook_name, control_tests).visit(tree)

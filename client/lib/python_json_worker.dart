@@ -7,8 +7,7 @@ import 'package:flutter/foundation.dart' show compute;
 import 'runtime_adapter.dart';
 import 'session_log.dart';
 
-Map<String, dynamic> _decode(String line) =>
-    jsonDecode(line) as Map<String, dynamic>;
+Map<String, dynamic> _decode(String line) => jsonDecode(line) as Map<String, dynamic>;
 
 /// Request/response transport for a dedicated Python JSON-lines process.
 class PythonJsonWorker {
@@ -34,8 +33,7 @@ class PythonJsonWorker {
     SessionLog.instance.detail(
         event,
         {
-          'worker':
-              module == 'pyvis_runtime.blueprint' ? 'blueprint' : 'editor',
+          'worker': module == 'pyvis_runtime.blueprint' ? 'blueprint' : 'editor',
           ...fields,
         },
         attachRun: false);
@@ -61,10 +59,7 @@ class PythonJsonWorker {
 
   Future<void> _launch() async {
     if (Platform.isAndroid) await RuntimeAdapter.prepareBundledRuntime();
-    if (!Platform.isAndroid &&
-        !Platform.isMacOS &&
-        !Platform.isWindows &&
-        !Platform.isLinux) {
+    if (!Platform.isAndroid && !Platform.isMacOS && !Platform.isWindows && !Platform.isLinux) {
       throw UnsupportedError('此平台的 Python 解析桥尚未提供');
     }
     final elapsed = Stopwatch()..start();
@@ -79,18 +74,11 @@ class PythonJsonWorker {
       throw StateError('$label已关闭');
     }
     _process = process;
-    _diagnostic(
-        'service_worker_started', {'duration_ms': elapsed.elapsedMilliseconds});
+    _diagnostic('service_worker_started', {'duration_ms': elapsed.elapsedMilliseconds});
     final stderr = StringBuffer();
-    process.stderr
-        .transform(const Utf8Decoder(allowMalformed: true))
-        .listen(stderr.write);
-    final stdout = process.stdout
-        .transform(utf8.decoder)
-        .transform(const LineSplitter())
-        .asyncMap((line) async => decodeLargeResponsesOffThread &&
-                Platform.isAndroid &&
-                line.length >= 65536
+    process.stderr.transform(const Utf8Decoder(allowMalformed: true)).listen(stderr.write);
+    final stdout = process.stdout.transform(utf8.decoder).transform(const LineSplitter()).asyncMap(
+        (line) async => decodeLargeResponsesOffThread && Platform.isAndroid && line.length >= 65536
             ? await compute(_decode, line)
             : _decode(line));
     final drained = stdout.forEach((response) {
@@ -106,8 +94,7 @@ class PythonJsonWorker {
     });
     unawaited(process.exitCode.then((code) async {
       await drained;
-      _diagnostic('service_worker_exited',
-          {'exit_code': code, 'duration_ms': elapsed.elapsedMilliseconds});
+      _diagnostic('service_worker_exited', {'exit_code': code, 'duration_ms': elapsed.elapsedMilliseconds});
       if (_process == process) {
         _stopProcess('Python 解析进程退出（$code）'
             '${stderr.isEmpty ? '' : '：$stderr'}');
@@ -115,8 +102,7 @@ class PythonJsonWorker {
     }));
   }
 
-  Future<Map<String, dynamic>> request(
-      Map<String, dynamic> payload, Duration timeout) async {
+  Future<Map<String, dynamic>> request(Map<String, dynamic> payload, Duration timeout) async {
     await _start();
     final process = _process;
     if (process == null) throw StateError('$label不可用');
@@ -129,12 +115,11 @@ class PythonJsonWorker {
     try {
       process.stdin.writeln(command);
       final response = await reply.future.timeout(timeout);
-      _diagnostic('service_worker_request_completed',
-          {'worker_seq': id, 'duration_ms': elapsed.elapsedMilliseconds});
+      _diagnostic(
+          'service_worker_request_completed', {'worker_seq': id, 'duration_ms': elapsed.elapsedMilliseconds});
       return response;
     } on TimeoutException {
-      _diagnostic('service_worker_timeout',
-          {'worker_seq': id, 'duration_ms': elapsed.elapsedMilliseconds});
+      _diagnostic('service_worker_timeout', {'worker_seq': id, 'duration_ms': elapsed.elapsedMilliseconds});
       _pending.remove(id);
       if (_process == process) _stopProcess('$label解析超时');
       rethrow;

@@ -8,17 +8,13 @@ class BlueprintService {
     decodeLargeResponsesOffThread: true,
   );
 
-  Future<Map<String, dynamic>> parse(String source, {String mode = 'full'}) =>
-      _worker.request(
+  Future<Map<String, dynamic>> parse(String source, {String mode = 'full'}) => _worker.request(
         {'source': source, 'mode': mode},
         Duration(seconds: mode == 'nodes' ? 30 : 6),
       );
 
-  Future<Map<String, dynamic>> lineView(
-          String source, String scope, int line) =>
-      _worker.request(
-          {'source': source, 'mode': 'line', 'scope': scope, 'line': line},
-          const Duration(seconds: 6));
+  Future<Map<String, dynamic>> lineView(String source, String scope, int line) => _worker
+      .request({'source': source, 'mode': 'line', 'scope': scope, 'line': line}, const Duration(seconds: 6));
 
   void dispose() => _worker.dispose();
 }

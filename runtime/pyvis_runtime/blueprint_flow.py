@@ -1,15 +1,19 @@
 """Structured placement hints; actual connections remain the AST graph's edges."""
 import ast
-from .blueprint_regions import key
+from collections import defaultdict
+from .blueprint_regions import COMPOUND_STATEMENTS, key
 
 
 def flow_tree(scope, body, specs):
     used = set()
+    by_owner = defaultdict(list)
+    for spec in specs:
+        by_owner[spec.get('owner')].append(spec)
 
     def take(stmt, phase):
         children = []
-        for spec in specs:
-            if spec['id'] not in used and spec.get('owner') == key(scope, stmt) and spec.get('phase') == phase:
+        for spec in by_owner[key(scope, stmt)]:
+            if spec['id'] not in used and spec.get('phase') == phase:
                 used.add(spec['id'])
                 children.append(dict(kind='section', id=spec['id']))
         return children
@@ -21,16 +25,11 @@ def flow_tree(scope, body, specs):
         result = []
         for stmt in statements:
             start = len(result)
-            if isinstance(stmt, ast.If):
+            if isinstance(stmt, (ast.If, ast.While, ast.For, ast.AsyncFor)):
+                labels = ['条件成立', '条件不成立'] if isinstance(stmt, ast.If) else ['循环体', '循环正常结束']
                 result.extend(take(stmt, ''))
-                result.append(dict(kind='fork', labels=['条件成立', '条件不成立'],
+                result.append(dict(kind='fork', labels=labels,
                                    children=[block(stmt.body), block(stmt.orelse)]))
-                result.extend(take(stmt, 'end'))
-            elif isinstance(stmt, (ast.While, ast.For, ast.AsyncFor)):
-                result.extend(take(stmt, ''))
-                result.append(dict(kind='fork', labels=['循环体', '循环正常结束'],
-                                   children=[block(stmt.body), block(stmt.orelse)]))
-                result.extend(take(stmt, 'end'))
             elif isinstance(stmt, ast.Try):
                 result.extend(take(stmt, 'header'))
                 dispatch = take(stmt, 'except')
@@ -43,17 +42,14 @@ def flow_tree(scope, body, specs):
                                              seq([*dispatch, dict(kind='fork', labels=labels, children=handlers)])]))
                 result.extend(take(stmt, 'finally'))
                 result.append(block(stmt.finalbody))
-                result.extend(take(stmt, 'end'))
             elif isinstance(stmt, (ast.With, ast.AsyncWith)):
                 result.extend(take(stmt, ''))
                 result.append(block(stmt.body))
-                result.extend(take(stmt, 'end'))
-            else:
-                result.extend(take(stmt, 'end'))
-            if isinstance(stmt, (ast.If, ast.While, ast.For, ast.AsyncFor, ast.Try, ast.With, ast.AsyncWith)):
+            result.extend(take(stmt, 'end'))
+            if isinstance(stmt, COMPOUND_STATEMENTS):
                 children = result[start:]
                 del result[start:]
-                header = next((s for s in specs if s.get('owner') == key(scope, stmt)), None)
+                header = next(iter(by_owner[key(scope, stmt)]), None)
                 if header:
                     result.append(dict(kind='group', id=key(scope, stmt), header=header['id'],
                                        title=header['title'], line=stmt.lineno, end_line=stmt.end_lineno,

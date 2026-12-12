@@ -103,8 +103,7 @@ class _WindowsTitleBarState extends State<WindowsTitleBar> {
     super.dispose();
   }
 
-  Widget _button(IconData icon, String label, String command,
-      {bool close = false, bool hovered = false}) {
+  Widget _button(IconData icon, String label, String command, {bool close = false, bool hovered = false}) {
     final colors = Theme.of(context).colorScheme;
     return SizedBox(
       width: _buttonWidth,
@@ -172,10 +171,8 @@ class _WindowsTitleBarState extends State<WindowsTitleBar> {
                 vertical: (_height - _menuHighlightHeight) / 2,
               ),
               child: SubmenuButton(
-                key:
-                    entry.key == widget.menus.keys.first ? _firstMenuKey : null,
-                controller:
-                    entry.key == widget.menus.keys.first ? _firstMenu : null,
+                key: entry.key == widget.menus.keys.first ? _firstMenuKey : null,
+                controller: entry.key == widget.menus.keys.first ? _firstMenu : null,
                 style: ButtonStyle(
                   padding: const WidgetStatePropertyAll(EdgeInsets.zero),
                   minimumSize: const WidgetStatePropertyAll(Size.zero),
@@ -183,14 +180,13 @@ class _WindowsTitleBarState extends State<WindowsTitleBar> {
                     Size(_menuHighlightWidth, _menuHighlightHeight),
                   ),
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  shape: const WidgetStatePropertyAll(RoundedRectangleBorder(
-                      borderRadius: BorderRadius.all(Radius.circular(6)))),
+                  shape: const WidgetStatePropertyAll(
+                      RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(6)))),
                   overlayColor: WidgetStateProperty.resolveWith((states) {
                     if (states.contains(WidgetState.pressed)) {
                       return const Color(0x29ffffff);
                     }
-                    if (states.contains(WidgetState.hovered) ||
-                        states.contains(WidgetState.focused)) {
+                    if (states.contains(WidgetState.hovered) || states.contains(WidgetState.focused)) {
                       return const Color(0x1affffff);
                     }
                     return Colors.transparent;
@@ -249,8 +245,7 @@ class _WindowsTitleBarState extends State<WindowsTitleBar> {
                           SizedBox(
                             width: _menuButtonWidth,
                             child: Center(
-                              child: Image.asset('assets/ide/pyvis.png',
-                                  width: 24, height: 24),
+                              child: Image.asset('assets/ide/pyvis.png', width: 24, height: 24),
                             ),
                           ),
                         if (wide)
@@ -264,25 +259,20 @@ class _WindowsTitleBarState extends State<WindowsTitleBar> {
                                   child: Text(entry.key),
                                 ),
                             ],
-                            builder: (context, controller, child) =>
-                                _menuButton(
-                              () => controller.isOpen
-                                  ? controller.close()
-                                  : controller.open(),
+                            builder: (context, controller, child) => _menuButton(
+                              () => controller.isOpen ? controller.close() : controller.open(),
                               expanded: controller.isOpen,
                             ),
                           ),
                         if (wide && _menuExpanded) _menuBar(),
                         if (!(wide && _menuExpanded) && leading.maxWidth >= 120)
                           Flexible(
-                            child: widget.workspace
-                                    ?.call(leading.maxWidth >= 320) ??
+                            child: widget.workspace?.call(leading.maxWidth >= 320) ??
                                 Text(
                                   widget.workspaceTitle,
                                   overflow: TextOverflow.ellipsis,
                                   maxLines: 1,
-                                  style:
-                                      Theme.of(context).textTheme.labelMedium,
+                                  style: Theme.of(context).textTheme.labelMedium,
                                 ),
                           ),
                       ],

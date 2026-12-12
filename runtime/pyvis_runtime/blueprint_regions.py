@@ -2,12 +2,37 @@
 import ast
 
 
+COMPOUND_STATEMENTS = (ast.If, ast.While, ast.For, ast.AsyncFor, ast.Try, ast.With, ast.AsyncWith)
+
+
+def statement_title(stmt):
+    if isinstance(stmt, ast.Try): return '异常保护'
+    if isinstance(stmt, (ast.With, ast.AsyncWith)): return '上下文管理'
+    if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str): return '程序说明'
+    if isinstance(stmt, ast.If): return '判断与分支'
+    if isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)): return '循环'
+    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)): return f'定义函数 {stmt.name}'
+    if isinstance(stmt, ast.ClassDef): return f'定义类 {stmt.name}'
+    if isinstance(stmt, ast.Return): return '返回结果'
+    if isinstance(stmt, (ast.Import, ast.ImportFrom)): return '导入工具'
+    if isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+        targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+        names = ', '.join(ast.unparse(t) for t in targets)
+        return f'计算 {names}'
+    if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+        return '输出' if ast.unparse(stmt.value.func) == 'print' else f'调用 {ast.unparse(stmt.value.func)}'
+    return f'第 {stmt.lineno} 行'
+
+
+def initial_assignment(stmt):
+    return isinstance(stmt, (ast.Assign, ast.AnnAssign)) and isinstance(stmt.value, ast.Constant)
+
+
 def key(scope, stmt):
     return f'{scope}:{stmt.lineno}:{stmt.col_offset}:{type(stmt).__name__}'
 
 
 def detailed_specs(builder, scope, nodes):
-    from .blueprint_sections import _title, _initial
     specs, claimed = [], set()
     by_owner = {}
     for n in nodes: by_owner.setdefault(n.get('statement_id'), []).append(n)
@@ -59,7 +84,7 @@ def detailed_specs(builder, scope, nodes):
                 block(stmt.orelse, [*path, '循环正常结束'])
                 emit(stmt, None, '离开循环', path)
             else:
-                title = '程序说明' if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str) else '设置变量' if _initial(stmt) else _title(stmt)
+                title = '设置变量' if initial_assignment(stmt) else statement_title(stmt)
                 emit(stmt, None, title, path, merge=title in ('输出', '设置变量'))
     block(builder.scope_bodies.get(scope, []), [])
     extras = [n for n in nodes if n['id'] not in claimed]

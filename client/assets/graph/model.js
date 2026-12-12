@@ -50,22 +50,30 @@
   function connected(selected, edges) {
     if (!selected) return new Set();
     const result = new Set([selected]);
-    for (const direction of ['from', 'to']) {
-      const adjacency = new Map();
-      for (const e of edges) {
-        if (!['data', 'binding', 'reference'].includes(e.kind)) continue;
-        const a = e[direction], b = e[direction === 'from' ? 'to' : 'from'];
-        if (!adjacency.has(a)) adjacency.set(a, []);
-        adjacency.get(a).push(b);
-      }
+    const references = edges.filter(e => isData(e) || e.kind === 'reference');
+    for (const [from, to] of [['from', 'to'], ['to', 'from']]) {
+      const adjacency = groupBy(references, edge => edge[from]);
       const seen = new Set([selected]), queue = [selected];
-      while (queue.length) for (const id of adjacency.get(queue.pop()) || []) {
-        result.add(id); if (!seen.has(id)) { seen.add(id); queue.push(id); }
+      while (queue.length) for (const edge of adjacency.get(queue.pop()) || []) {
+        const id = edge[to];
+        if (seen.has(id)) continue;
+        result.add(id);
+        seen.add(id);
+        queue.push(id);
       }
     }
     return result;
   }
   const isData = e => e.kind === 'data' || e.kind === 'binding';
+  function groupBy(items, keyOf) {
+    const groups = new Map();
+    for (const item of items) {
+      const key = keyOf(item);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(item);
+    }
+    return groups;
+  }
   const sourceOrder = (a, b) => a.line - b.line || a.order - b.order;
   const summaryPreview = code => String(code || '').replace(/\s*\n\s*/g, ' ').trim();
   const readableScaleFloor = .76;
@@ -93,16 +101,9 @@
   function collectionEntries(nodes, edges) {
     if (nodes.length < 36) return [];
     const byId = new Map(nodes.map(n => [n.id, n]));
-    const incoming = new Map(), outgoing = new Map();
-    for (const e of edges) {
-      if (!byId.has(e.from)) continue;
-      if (!outgoing.has(e.from)) outgoing.set(e.from, []);
-      outgoing.get(e.from).push(e);
-      if (isData(e) && byId.has(e.to)) {
-        if (!incoming.has(e.to)) incoming.set(e.to, []);
-        incoming.get(e.to).push(e);
-      }
-    }
+    const local = edges.filter(e => byId.has(e.from));
+    const outgoing = groupBy(local, e => e.from);
+    const incoming = groupBy(local.filter(e => isData(e) && byId.has(e.to)), e => e.to);
     const entries = [];
     for (const n of nodes.slice().reverse()) {
       if (n.kind !== 'construct') continue;
@@ -138,7 +139,9 @@
       if (!isData(e)) {
         flowNodes.add(e.from);
         flowNodes.add(e.to);
-        continue;
+        // Branch exits depend on the decision even though their wires carry
+        // control, not data. Loop back edges must stay out of the ranking.
+        if (e.kind !== 'guard' || byId.get(e.to)?.kind !== 'branch') continue;
       }
       if (!byId.has(e.from) || !byId.has(e.to) || e.from === e.to) continue;
       if (!outgoing.has(e.from)) outgoing.set(e.from, []);
@@ -167,12 +170,7 @@
       const firstUse = Math.min(...consumers.map(e => ranked.has(e.to) ? depth.get(e.to) : 0));
       depth.set(id, Math.max(0, firstUse - 1));
     }
-    const columns = new Map();
-    for (const n of nodes.slice().sort(sourceOrder)) {
-      const rank = depth.get(n.id);
-      if (!columns.has(rank)) columns.set(rank, []);
-      columns.get(rank).push(n);
-    }
+    const columns = groupBy(nodes.slice().sort(sourceOrder), n => depth.get(n.id));
     const sorted = [...columns].sort(([a], [b]) => a - b);
     const order = new Map();
     const updateOrder = column => column.forEach((node, index) =>
@@ -284,7 +282,7 @@
         if (inputs.length || outputs.length !== 1 || !isData(outputs[0])) continue;
         const consumer = byId.get(outputs[0].to);
         if (consumer.kind !== 'read' || consumer.symbol !== node.symbol) continue;
-        consumer.origin_line = node.origin_line || node.assignment_line || consumer.origin_line;
+        consumer.origin_line = node.origin_line || node.assignment_line || (node.context ? node.line : consumer.origin_line);
         consumer.reference_label = node.reference_label;
         remove(outputs[0]);
         redirects.set(node.id, consumer.id);
@@ -350,6 +348,9 @@
           body = source;
         }
       }
+      if (node.context && node.kind === 'symbol' && node.line) {
+        body = `来自第 ${node.line} 行`;
+      }
       if (kind === 'write') caption = `写入 ${label}`;
       if (kind === 'symbol' || kind === 'reference') caption = label;
       if (kind === 'variable') {
@@ -408,21 +409,34 @@
       body = '';
       width = 226;
     }
+    if (node.route != null && (node.decision || kind === 'branch')) {
+      const next = node.destination ? ` → 第 ${node.destination} 行` : '';
+      if (kind === 'branch') {
+        body = node.route ? (node.destination ? `本次到第 ${node.destination} 行` : '本次走这里') : '本次跳过';
+        palette = node.route ? palettes.binding : palettes.neutral;
+      } else {
+        const decision = node.decision === 'for'
+          ? (node.route ? '取到元素，进入循环' : '元素已取完，结束循环')
+          : (node.route ? '条件成立' : '条件不成立');
+        body = decision + next;
+      }
+      mono = false;
+    }
+    if (node.observed != null) {
+      body = (kind === 'write' ? '保存为 ' : kind === 'read' ? '读到 ' : '算出 ') + node.observed;
+      mono = true;
+    }
     if (body === caption) body = '';
     return { caption, category, body, mono, palette, width };
   }
 
   function buildScene(payload) {
     let nodes = payload.nodes || [], sections = payload.sections || [];
-    const closed = new Set(payload.folded || []), raw = new Map(nodes.map(n => [n.id, n]));
+    const closed = new Set(payload.folded || []);
     let edges = (payload.edges || []).filter(e => e.kind !== 'call' && e.kind !== 'reference');
     const specs = [], links = [], groups = [];
     const shapes = payload.collections || {};
-    const members = new Map(), summaries = new Map();
-    for (const n of nodes) {
-      if (!members.has(n.section_id)) members.set(n.section_id, []);
-      members.get(n.section_id).push(n);
-    }
+    const members = groupBy(nodes, n => n.section_id), summaries = new Map();
     for (const s of sections) {
       if (s.subflow_group || closed.has(s.id) && !payload.detailId) continue;
       for (const entry of collectionEntries(members.get(s.id) || [], edges)) {
@@ -451,10 +465,6 @@
       }
       ({ nodes, edges, redirects } = compactGraph(nodes, edges, retained));
     }
-    function projected(id) {
-      while (redirects.has(id)) id = redirects.get(id);
-      return id;
-    }
     const allSections = new Map(sections.map(s => [s.id, s]));
     for (const s of sections) {
       if (closed.has(s.id) || s.subflow_group) {
@@ -479,8 +489,8 @@
     const lookup = new Map(specs.map(n => [n.id, n]));
     for (const edge of edges) if (lookup.has(edge.from) && lookup.has(edge.to)) links.push({ ...edge });
     for (const edge of payload.section_links || []) {
-      const from = lookup.has(edge.source) ? edge.source : projected(edge.from_node);
-      const to = lookup.has(edge.target) ? edge.target : projected(edge.to_node);
+      const from = lookup.has(edge.source) ? edge.source : resolveRedirect(edge.from_node, redirects);
+      const to = lookup.has(edge.target) ? edge.target : resolveRedirect(edge.to_node, redirects);
       if (from && to && from !== to && lookup.has(from) && lookup.has(to))
         links.push({ ...edge, from, to });
     }
@@ -497,7 +507,10 @@
       const valueType = from.value_type || from.literal_type;
       const type = e.kind === 'exception' ? 'EXCEPTION' : backward ? 'LOOP' : execution ? 'EXEC'
         : Object.hasOwn(colors, valueType) ? valueType : 'DATA';
-      const color = colors[type];
+      // Only the guard edges for this recorded decision carry a route.
+      const route = e.kind === 'guard' && from.decision === 'if' && to.kind === 'branch'
+        ? to.route : undefined;
+      const color = route == null ? colors[type] : route ? '#83dfbb' : '#646b77';
       const localLabel = (to.inputs || [])[e.port];
       const label = execution ? execLabel(e) : localLabel || e.label || '数据';
       const outputKey = `${type}:${execution ? label : ''}`;
@@ -519,17 +532,12 @@
       if (payload.compactNodes) n.width = n.presentation.width;
       const slots = Math.max(n.inputSlots.length, n.outputSlots.length);
       const hasWidget = n.kind === 'section' || n.collectionEntry || n.collectionPreview?.length;
-      n.previewLines = n.presentation.body ? (hasWidget || n.presentation.body.length > 18 ? 2 : 1) : 0;
+      n.previewLines = n.presentation.body ? (hasWidget || n.route != null || n.presentation.body.length > 18 ? 2 : 1) : 0;
       const rows = n.collectionPreview?.length || n.previewLines;
       n.height = Math.max(hasWidget ? 126 : 50,
         slots * 24 + 32 + (hasWidget ? 38 : 0) + (rows ? rows * 19 + 12 : 0));
     }
-    const dimensions = new Map(), perSection = new Map();
-    for (const n of specs) {
-      const id = n.section_id ?? n.id;
-      if (!perSection.has(id)) perSection.set(id, []);
-      perSection.get(id).push(n);
-    }
+    const dimensions = new Map(), perSection = groupBy(specs, n => n.section_id ?? n.id);
     for (const s of sections) {
       const part = perSection.get(s.id) || [];
       const closedNode = part.find(n => n.id === s.id);
@@ -583,13 +591,21 @@
     return { nodes: specs, links: filtered, groups, sections: allSections,
       detail: detail ? detail.root : null, redirects };
   }
+  function resolveRedirect(id, redirects) {
+    while (redirects?.has(id)) id = redirects.get(id);
+    return id;
+  }
   function focusNode(scene, id, line) {
-    while (scene.redirects?.has(id)) id = scene.redirects.get(id);
+    id = resolveRedirect(id, scene.redirects);
     const exact = scene.nodes.find(n => n.id === id);
     if (exact) return exact;
     const members = scene.nodes.filter(n => n.section_id === id);
-    if (members.length) return members.find(n => n.line === line) || members[0];
-    const matchingLine = scene.nodes.find(n => n.line === line)
+    const current = nodes => nodes.find(n => n.line === line && n.decision && n.route != null)
+      || nodes.find(n => n.line === line && n.observed != null && n.kind === 'write')
+      || nodes.find(n => n.line === line && n.kind !== 'join' && !n.context)
+      || nodes.find(n => n.line === line);
+    if (members.length) return current(members) || members[0];
+    const matchingLine = current(scene.nodes)
       || scene.nodes.find(n => (n.collectionEntry || n.kind === 'section')
         && n.line <= line && n.end_line >= line);
     if (matchingLine) return matchingLine;

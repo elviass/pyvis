@@ -1,3 +1,7 @@
+import 'session_log.dart';
+import 'run_history.dart';
+import 'pyvis_theme.dart';
+import 'settings_path.dart';
 import 'learning_ai.dart';
 import 'learning_ai_view.dart';
 import 'dart:convert';
@@ -24,15 +28,11 @@ class EditorPreferences {
       this.deepLogging = false,
       Set<String>? inspections,
       Set<String>? dictionaryWords})
-      : inspections = inspections ??
-            {'syntax', 'types', 'references', 'unused', 'style', 'spelling'},
+      : inspections = inspections ?? {'syntax', 'types', 'references', 'unused', 'style', 'spelling'},
         dictionaryWords = dictionaryWords ?? <String>{};
   factory EditorPreferences.fromJson(Map json) => EditorPreferences(
-      fontSize: (json['font_size'] is num
-              ? (json['font_size'] as num).toDouble()
-              : 14)
-          .clamp(10, 28)
-          .toDouble(),
+      fontSize:
+          (json['font_size'] is num ? (json['font_size'] as num).toDouble() : 14).clamp(10, 28).toDouble(),
       deepLogging: json['deep_logging'] == true,
       softWrap: json['soft_wrap'] == true,
       miniMap: json['mini_map'] != false,
@@ -40,8 +40,7 @@ class EditorPreferences {
       highlightCurrentLine: json['highlight_current_line'] != false,
       autoClosePairs: json['auto_close_pairs'] != false,
       warnBeforeSharingAiContext: json['warn_before_sharing_ai_context'] != false,
-      dictionaryWords:
-          (json['dictionary_words'] as List? ?? []).whereType<String>().toSet(),
+      dictionaryWords: (json['dictionary_words'] as List? ?? []).whereType<String>().toSet(),
       inspections: json['inspections'] is List
           ? {
               ...(json['inspections'] as List).whereType<String>(),
@@ -64,29 +63,19 @@ class EditorPreferences {
   static Future<File?> settingsFile() async {
     if (Platform.environment['FLUTTER_TEST'] == 'true') return null;
     if (Platform.isAndroid) {
-      final path = await const MethodChannel('dev.pyvis/workspace')
-          .invokeMethod<String>('editorSettingsPath');
+      final path =
+          await const MethodChannel('dev.pyvis/workspace').invokeMethod<String>('editorSettingsPath');
       return path == null ? null : File(path);
     }
     return file;
   }
 
-  static File? get file {
-    if (Platform.environment['FLUTTER_TEST'] == 'true') return null;
-    final home =
-        Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'];
-    if (home == null) return null;
-    final support = Platform.isMacOS
-        ? '$home/Library/Application Support'
-        : Platform.environment['APPDATA'] ?? '$home/.local/share';
-    return File('$support/Pyvis/editor-settings.json');
-  }
+  static File? get file => settingsPath('editor-settings.json');
 
   static Future<EditorPreferences?> load() async {
     final target = await settingsFile();
     if (target == null || !await target.exists()) return null;
-    return EditorPreferences.fromJson(
-        jsonDecode(await target.readAsString()) as Map);
+    return EditorPreferences.fromJson(jsonDecode(await target.readAsString()) as Map);
   }
 
   Future<void> save() async {
@@ -101,9 +90,7 @@ String inspectionGroup(Map issue) {
   final code = '${issue['code']}';
   if (code == 'Typo') return 'spelling';
   if (code == 'F401' || code == 'F841') return 'unused';
-  if (code == 'UndefinedName' ||
-      code.contains('reference') ||
-      code.contains('import')) {
+  if (code == 'UndefinedName' || code.contains('reference') || code.contains('import')) {
     return 'references';
   }
   if (issue['engine'] == 'ty') return 'types';
@@ -117,7 +104,8 @@ class EditorSettingsDialog extends StatefulWidget {
   final bool aiEnabled;
   final bool mac;
   final int initialPage;
-  final Future<void> Function()? onExportLogs;
+  final SessionLog? log;
+  final Future<bool?> Function()? onExportLogs;
   final Future<bool> Function(EditorPreferences)? onApply;
   const EditorSettingsDialog(
       {super.key,
@@ -126,6 +114,7 @@ class EditorSettingsDialog extends StatefulWidget {
       this.aiEnabled = false,
       this.onApply,
       this.onExportLogs,
+      this.log,
       this.aiStore,
       this.initialPage = 0});
   @override
@@ -134,14 +123,14 @@ class EditorSettingsDialog extends StatefulWidget {
 
 // Settings use a darker surface than the app's floating menus.
 abstract final class _SettingsColors {
-  static const background = Color(0xff191a1c);
-  static const navigation = Color(0xff212326);
-  static const divider = Color(0xff26282c);
+  static const background = PyvisColors.background;
+  static const navigation = PyvisColors.canvas;
+  static const divider = PyvisColors.border;
   static const controlBorder = Color(0xff40434a);
   static const text = Color(0xffd1d3d9);
   static const muted = Color(0xff9fa2a8);
   static const accent = Color(0xff3871e1);
-  static const selection = Color(0xff2a4371);
+  static const selection = PyvisColors.selection;
 }
 
 class _EditorSettingsDialogState extends State<EditorSettingsDialog> {
@@ -154,13 +143,13 @@ class _EditorSettingsDialogState extends State<EditorSettingsDialog> {
   bool editorExpanded = true;
   bool applying = false;
   bool exportingLogs = false;
+  bool? exportResult;
   late Map<String, dynamic> applied;
-  List<String> get titles =>
-      ['字体', '常规', '检查', Platform.isAndroid ? '触控操作' : '键位', '模型'];
+  List<String> get titles => ['字体', '常规', '检查', Platform.isAndroid ? '触控操作' : '键位', '模型', '日志与诊断'];
   @override
   void initState() {
     super.initState();
-    page = widget.initialPage.clamp(0, 4);
+    page = widget.initialPage.clamp(0, titles.length - 1);
     history.add(page);
     draft = EditorPreferences.fromJson(widget.preferences.toJson());
     applied = draft.toJson();
@@ -183,6 +172,17 @@ class _EditorSettingsDialogState extends State<EditorSettingsDialog> {
         page = history[historyIndex];
         if (page != 3) editorExpanded = true;
       });
+
+  Widget historyButton(int step) {
+    final target = historyIndex + step;
+    return SizedBox.square(
+        dimension: MediaQuery.sizeOf(context).width < 480 ? 40 : 30,
+        child: IconButton(
+            padding: EdgeInsets.zero,
+            tooltip: step < 0 ? '后退' : '前进',
+            onPressed: target < 0 || target >= history.length ? null : () => stepHistory(step),
+            icon: Icon(step < 0 ? Icons.arrow_back : Icons.arrow_forward, size: 15)));
+  }
 
   bool get modified {
     final inspections = applied['inspections'] as List<String>;
@@ -211,9 +211,12 @@ class _EditorSettingsDialogState extends State<EditorSettingsDialog> {
   }
 
   Future<void> exportLogs() async {
-    setState(() => exportingLogs = true);
+    setState(() {
+      exportingLogs = true;
+      exportResult = null;
+    });
     try {
-      await widget.onExportLogs?.call();
+      exportResult = await widget.onExportLogs?.call();
     } finally {
       if (mounted) setState(() => exportingLogs = false);
     }
@@ -226,9 +229,7 @@ class _EditorSettingsDialogState extends State<EditorSettingsDialog> {
     super.dispose();
   }
 
-  Widget option(String label, bool value, ValueChanged<bool> onChanged,
-          {String? detail}) =>
-      Padding(
+  Widget option(String label, bool value, ValueChanged<bool> onChanged, {String? detail}) => Padding(
         padding: const EdgeInsets.only(left: 16, bottom: 2),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           InkWell(
@@ -241,27 +242,23 @@ class _EditorSettingsDialogState extends State<EditorSettingsDialog> {
                 child: Checkbox(
                   value: value,
                   visualDensity: VisualDensity.compact,
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(3)),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(3)),
                   side: const BorderSide(color: Color(0xff5f6269)),
-                  fillColor: WidgetStateProperty.resolveWith((states) =>
-                      states.contains(WidgetState.selected)
-                          ? _SettingsColors.accent
-                          : _SettingsColors.navigation),
+                  fillColor: WidgetStateProperty.resolveWith((states) => states.contains(WidgetState.selected)
+                      ? _SettingsColors.accent
+                      : _SettingsColors.navigation),
                   onChanged: (value) => setState(() => onChanged(value!)),
                 ),
               ),
               const SizedBox(width: 6),
-              Expanded(
-                  child: Text(label, style: const TextStyle(fontSize: 13))),
+              Expanded(child: Text(label, style: const TextStyle(fontSize: 13))),
             ]),
           ),
           if (detail != null)
             Padding(
               padding: const EdgeInsets.fromLTRB(30, 1, 0, 6),
               child: Text(detail,
-                  style: const TextStyle(
-                      fontSize: 12, height: 1.4, color: _SettingsColors.muted)),
+                  style: const TextStyle(fontSize: 12, height: 1.4, color: _SettingsColors.muted)),
             ),
         ]),
       );
@@ -269,9 +266,7 @@ class _EditorSettingsDialogState extends State<EditorSettingsDialog> {
   Widget section(String title) => Padding(
         padding: const EdgeInsets.only(bottom: 12),
         child: Row(children: [
-          Text(title,
-              style:
-                  const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+          Text(title, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
           const SizedBox(width: 10),
           const Expanded(child: Divider(color: _SettingsColors.controlBorder)),
         ]),
@@ -283,21 +278,28 @@ class _EditorSettingsDialogState extends State<EditorSettingsDialog> {
           selected: page == index,
           button: true,
           child: Material(
-            color:
-                page == index ? _SettingsColors.selection : Colors.transparent,
+            color: page == index ? _SettingsColors.selection : Colors.transparent,
             borderRadius: BorderRadius.circular(4),
             child: InkWell(
               onTap: () => navigate(index),
               borderRadius: BorderRadius.circular(4),
               child: ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: 24),
+                constraints: const BoxConstraints(minHeight: 34),
                 child: Padding(
-                  padding:
-                      EdgeInsets.only(left: index == 3 ? 14 : 32, right: 8),
+                  padding: EdgeInsets.only(left: index >= 3 ? 12 : 32, right: 8),
                   child: Row(children: [
-                    Expanded(
-                        child: Text(titles[index],
-                            style: const TextStyle(fontSize: 13))),
+                    if (index >= 3) ...[
+                      Icon(
+                          index == 3
+                              ? Icons.keyboard_outlined
+                              : index == 4
+                                  ? Icons.auto_awesome_outlined
+                                  : Icons.article_outlined,
+                          size: 16,
+                          color: _SettingsColors.muted),
+                      const SizedBox(width: 7)
+                    ],
+                    Expanded(child: Text(titles[index], style: const TextStyle(fontSize: 13))),
                   ]),
                 ),
               ),
@@ -308,14 +310,10 @@ class _EditorSettingsDialogState extends State<EditorSettingsDialog> {
 
   Widget field(String label, Widget child) => Padding(
         padding: const EdgeInsets.only(bottom: 8),
-        child: Wrap(
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 12,
-            runSpacing: 6,
-            children: [
-              SizedBox(width: 60, child: Text(label)),
-              child,
-            ]),
+        child: Wrap(crossAxisAlignment: WrapCrossAlignment.center, spacing: 12, runSpacing: 6, children: [
+          SizedBox(width: 60, child: Text(label)),
+          child,
+        ]),
       );
 
   Widget content() {
@@ -331,8 +329,8 @@ class _EditorSettingsDialogState extends State<EditorSettingsDialog> {
                   color: _SettingsColors.background,
                   border: Border.all(color: _SettingsColors.controlBorder),
                   borderRadius: BorderRadius.circular(4)),
-              child: const Text('JetBrains Mono',
-                  style: TextStyle(fontFamily: 'JetBrains Mono', fontSize: 13)),
+              child:
+                  const Text('JetBrains Mono', style: TextStyle(fontFamily: 'JetBrains Mono', fontSize: 13)),
             )),
         field(
             '大小：',
@@ -341,9 +339,8 @@ class _EditorSettingsDialogState extends State<EditorSettingsDialog> {
                 child: TextField(
                   controller: fontSize,
                   keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                      contentPadding:
-                          EdgeInsets.symmetric(horizontal: 8, vertical: 7)),
+                  decoration:
+                      const InputDecoration(contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 7)),
                   onChanged: (text) {
                     final value = double.tryParse(text);
                     if (value != null && value >= 10 && value <= 28) {
@@ -355,8 +352,7 @@ class _EditorSettingsDialogState extends State<EditorSettingsDialog> {
                     FocusScope.of(context).unfocus();
                   },
                 ))),
-        const Text('字号范围 10–28',
-            style: TextStyle(fontSize: 12, color: _SettingsColors.muted)),
+        const Text('字号范围 10–28', style: TextStyle(fontSize: 12, color: _SettingsColors.muted)),
         const SizedBox(height: 24),
         section('预览'),
         Container(
@@ -373,8 +369,7 @@ class _EditorSettingsDialogState extends State<EditorSettingsDialog> {
                 margin: const EdgeInsets.only(right: 12),
                 padding: const EdgeInsets.only(right: 8),
                 decoration: const BoxDecoration(
-                  border:
-                      Border(right: BorderSide(color: _SettingsColors.divider)),
+                  border: Border(right: BorderSide(color: _SettingsColors.divider)),
                 ),
                 child: Text('1\n2\n3\n4\n5',
                     style: TextStyle(
@@ -388,71 +383,81 @@ class _EditorSettingsDialogState extends State<EditorSettingsDialog> {
               scrollDirection: Axis.horizontal,
               child: Text.rich(
                   TextSpan(children: const [
-                    TextSpan(
-                        text: 'def ',
-                        style: TextStyle(color: Color(0xffcf8e6d))),
-                    TextSpan(
-                        text: 'calculate',
-                        style: TextStyle(color: Color(0xffffc66d))),
+                    TextSpan(text: 'def ', style: TextStyle(color: Color(0xffcf8e6d))),
+                    TextSpan(text: 'calculate', style: TextStyle(color: Color(0xffffc66d))),
                     TextSpan(text: '(price, count):\n    '),
-                    TextSpan(
-                        text: 'return ',
-                        style: TextStyle(color: Color(0xffcf8e6d))),
+                    TextSpan(text: 'return ', style: TextStyle(color: Color(0xffcf8e6d))),
                     TextSpan(text: 'price * count\n\n'),
                     TextSpan(text: 'total = calculate('),
-                    TextSpan(
-                        text: '20, 3',
-                        style: TextStyle(color: Color(0xff2aacb8))),
+                    TextSpan(text: '20, 3', style: TextStyle(color: Color(0xff2aacb8))),
                     TextSpan(text: ')\n'),
-                    TextSpan(
-                        text: 'print',
-                        style: TextStyle(color: Color(0xff8888c6))),
+                    TextSpan(text: 'print', style: TextStyle(color: Color(0xff8888c6))),
                     TextSpan(text: '(total)'),
                   ]),
-                  style: TextStyle(
-                      fontFamily: 'JetBrains Mono',
-                      fontSize: draft.fontSize,
-                      height: 1.57)),
+                  style: TextStyle(fontFamily: 'JetBrains Mono', fontSize: draft.fontSize, height: 1.57)),
             )),
           ]),
         ),
       ],
       if (page == 1) ...[
         section('自动换行'),
-        option('使用软换行', draft.softWrap, (value) => draft.softWrap = value,
-            detail: '长行在编辑区边缘折行，文件内容不变。'),
+        option('使用软换行', draft.softWrap, (value) => draft.softWrap = value, detail: '长行在编辑区边缘折行，文件内容不变。'),
         const SizedBox(height: 20),
         section('编辑器显示'),
         option('显示行号', draft.lineNumbers, (value) => draft.lineNumbers = value),
-        option('高亮当前行', draft.highlightCurrentLine,
-            (value) => draft.highlightCurrentLine = value),
-        option('显示代码缩略图', draft.miniMap, (value) => draft.miniMap = value,
-            detail: '在宽窗口的代码编辑区右侧显示。'),
+        option('高亮当前行', draft.highlightCurrentLine, (value) => draft.highlightCurrentLine = value),
+        option('显示代码缩略图', draft.miniMap, (value) => draft.miniMap = value, detail: '在宽窗口的代码编辑区右侧显示。'),
         const SizedBox(height: 20),
         section('输入辅助'),
-        option('自动补全括号和引号', draft.autoClosePairs,
-            (value) => draft.autoClosePairs = value,
+        option('自动补全括号和引号', draft.autoClosePairs, (value) => draft.autoClosePairs = value,
             detail: '输入左括号或引号时自动插入配对符号。'),
-        const SizedBox(height: 20),
-        section('日志'),
-        option('开启深度日志', draft.deepLogging,
-            (value) => draft.deepLogging = value,
-            detail: '应用后记录详细耗时、Worker 通信和 Python 执行事件。关闭时仅导出普通日志。'),
-        if (widget.onExportLogs != null)
-          TextButton(
-              onPressed: applying ||
-                      exportingLogs ||
-                      draft.deepLogging != applied['deep_logging']
-                  ? null
-                  : exportLogs,
-              child: Text(exportingLogs ? '正在导出…' : '导出日志')),
+        Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+                onPressed: () => navigate(5),
+                icon: const Icon(Icons.article_outlined, size: 16),
+                label: const Text('查看日志与诊断'))),
+      ],
+      if (page == 5) ...[
+        section('记录与导出'),
+        const Text('普通日志记录启动、文件操作和运行结果。最多保留 7 天内的 5 次会话。',
+            style: TextStyle(fontSize: 13, height: 1.55, color: _SettingsColors.muted)),
+        const SizedBox(height: 12),
+        option('开启深度日志', draft.deepLogging, (value) => draft.deepLogging = value,
+            detail: '应用后记录执行步骤、行号和进程通信。文件用编号表示，不记录源码、输入内容和变量值。'),
+        if (widget.onExportLogs != null) ...[
+          const SizedBox(height: 8),
+          Wrap(spacing: 12, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
+            OutlinedButton.icon(
+                icon: const Icon(Icons.download_outlined, size: 17),
+                onPressed: applying || exportingLogs || draft.deepLogging != applied['deep_logging']
+                    ? null
+                    : exportLogs,
+                label: Text(exportingLogs ? '正在导出…' : '导出日志')),
+            Text(
+                draft.deepLogging != applied['deep_logging']
+                    ? '请先应用日志设置，再导出。'
+                    : draft.deepLogging
+                        ? 'ZIP 包含运行摘要、普通日志和深度日志'
+                        : 'ZIP 包含运行摘要和普通日志',
+                style: const TextStyle(fontSize: 12, color: _SettingsColors.muted)),
+          ]),
+          if (exportResult != null)
+            Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(exportResult! ? '日志已导出。解压后可先查看 summary.txt。' : '导出失败。请检查保存位置是否可写，或换一个文件夹重试。',
+                    style: TextStyle(
+                        fontSize: 13,
+                        color: exportResult! ? const Color(0xff83dfbb) : const Color(0xfff1ac9e)))),
+        ],
+        const SizedBox(height: 22),
+        if (widget.log != null) RunHistory(log: widget.log!),
       ],
       if (page == 2) ...[
         section('Python 检查'),
         const Padding(
             padding: EdgeInsets.only(bottom: 12),
-            child: Text('选择在编辑时显示的问题类型。',
-                style: TextStyle(fontSize: 12, color: _SettingsColors.muted))),
+            child: Text('选择在编辑时显示的问题类型。', style: TextStyle(fontSize: 12, color: _SettingsColors.muted))),
         for (final entry in const {
           'types': '类型和函数调用',
           'references': '名称与导入解析',
@@ -468,8 +473,7 @@ class _EditorSettingsDialogState extends State<EditorSettingsDialog> {
             }
           }),
         const SizedBox(height: 16),
-        const Text('运行前始终检查 Python 语法和缩进。',
-            style: TextStyle(fontSize: 12, color: _SettingsColors.muted)),
+        const Text('运行前始终检查 Python 语法和缩进。', style: TextStyle(fontSize: 12, color: _SettingsColors.muted)),
       ],
       if (page == 3 && Platform.isAndroid) ...[
         section('手机操作'),
@@ -486,28 +490,22 @@ class _EditorSettingsDialogState extends State<EditorSettingsDialog> {
         }.entries)
           Padding(
               padding: const EdgeInsets.symmetric(vertical: 10),
-              child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(entry.key,
-                        style: const TextStyle(fontWeight: FontWeight.w600)),
-                    const SizedBox(height: 6),
-                    Text(entry.value),
-                  ])),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(entry.key, style: const TextStyle(fontWeight: FontWeight.w600)),
+                const SizedBox(height: 6),
+                Text(entry.value),
+              ])),
       ],
       if (page == 3 && !Platform.isAndroid) ...[
         section('快捷键方案'),
         field('方案：', Text(widget.mac ? 'macOS 默认' : 'Windows 默认')),
         Container(
-            decoration: BoxDecoration(
-                border: Border.all(color: _SettingsColors.controlBorder)),
+            decoration: BoxDecoration(border: Border.all(color: _SettingsColors.controlBorder)),
             child: Column(children: [
               Container(
                   color: _SettingsColors.navigation,
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  child: const Row(
-                      children: [Expanded(child: Text('操作')), Text('快捷键')])),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  child: const Row(children: [Expanded(child: Text('操作')), Text('快捷键')])),
               for (final entry in const {
                 EditorCommand.duplicate: '复制行',
                 EditorCommand.format: '重新格式化代码',
@@ -520,15 +518,11 @@ class _EditorSettingsDialogState extends State<EditorSettingsDialog> {
                 EditorCommand.goToLine: '转到行:列',
               }.entries)
                 Padding(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                     child: Row(children: [
-                      Expanded(
-                          child: Text(entry.value,
-                              style: const TextStyle(fontSize: 12))),
+                      Expanded(child: Text(entry.value, style: const TextStyle(fontSize: 12))),
                       Text(keymap.label(entry.key),
-                          style: const TextStyle(
-                              fontSize: 12, color: _SettingsColors.muted)),
+                          style: const TextStyle(fontSize: 12, color: _SettingsColors.muted)),
                     ])),
             ])),
       ],
@@ -538,27 +532,33 @@ class _EditorSettingsDialogState extends State<EditorSettingsDialog> {
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
-    final narrow = size.width < 650;
+    final narrow = size.width < 480;
     const keywords = [
       '字体 字号 大小 JetBrains Mono font',
-      '常规 显示 软换行 自动换行 行号 高亮 当前行 代码缩略图 输入辅助 括号 引号 日志 深度日志 导出日志',
+      '常规 显示 软换行 自动换行 行号 高亮 当前行 代码缩略图 输入辅助 括号 引号',
       '检查 Python 类型 导入 变量 风格 拼写',
       '触控 操作 手机 保存 运行 节点图 键位 快捷键 macOS Windows',
       '模型 API AI 提供商 服务地址 密钥 学习问答',
+      '日志与诊断 深度日志 导出日志 错误 异常 耗时 运行记录 log',
     ];
     final query = search.text.trim().toLowerCase();
-    final matches = titles.indexed
-        .where((item) => keywords[item.$1].toLowerCase().contains(query))
-        .toList();
+    final matches = titles.indexed.where((item) => keywords[item.$1].toLowerCase().contains(query)).toList();
     final theme = Theme.of(context);
     const inputBorder = OutlineInputBorder(
       borderRadius: BorderRadius.all(Radius.circular(4)),
       borderSide: BorderSide(color: _SettingsColors.controlBorder),
     );
     return PopScope(
-        canPop: !applying,
+        canPop: !applying && !exportingLogs,
         child: Theme(
             data: theme.copyWith(
+              visualDensity: VisualDensity.standard,
+              outlinedButtonTheme: OutlinedButtonThemeData(
+                  style: theme.outlinedButtonTheme.style
+                      ?.copyWith(minimumSize: WidgetStatePropertyAll(Size(72, narrow ? 42 : 32)))),
+              filledButtonTheme: FilledButtonThemeData(
+                  style: theme.filledButtonTheme.style
+                      ?.copyWith(minimumSize: WidgetStatePropertyAll(Size(72, narrow ? 42 : 32)))),
               colorScheme: theme.colorScheme.copyWith(
                 primary: _SettingsColors.accent,
                 onPrimary: Colors.white,
@@ -568,8 +568,7 @@ class _EditorSettingsDialogState extends State<EditorSettingsDialog> {
                 bodyColor: _SettingsColors.text,
                 displayColor: _SettingsColors.text,
               ),
-              dividerTheme:
-                  theme.dividerTheme.copyWith(color: _SettingsColors.divider),
+              dividerTheme: theme.dividerTheme.copyWith(color: _SettingsColors.divider),
               inputDecorationTheme: theme.inputDecorationTheme.copyWith(
                 fillColor: _SettingsColors.background,
                 hintStyle: const TextStyle(color: _SettingsColors.muted),
@@ -588,8 +587,7 @@ class _EditorSettingsDialogState extends State<EditorSettingsDialog> {
                 side: BorderSide(color: _SettingsColors.controlBorder),
               ),
               clipBehavior: Clip.antiAlias,
-              insetPadding:
-                  const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+              insetPadding: EdgeInsets.all(narrow ? 8 : 24),
               backgroundColor: _SettingsColors.background,
               child: SizedBox(
                   width: 900,
@@ -601,195 +599,151 @@ class _EditorSettingsDialogState extends State<EditorSettingsDialog> {
                           const SizedBox(width: 16),
                           const Expanded(
                               child: Text('Pyvis 设置',
-                                  style: TextStyle(fontSize: 13))),
+                                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600))),
+                          if (modified)
+                            const Text('尚未应用', style: TextStyle(color: Color(0xffefc58e), fontSize: 12)),
                           IconButton(
                               tooltip: '关闭设置',
-                              onPressed: applying
-                                  ? null
-                                  : () => Navigator.pop(context),
+                              onPressed: applying || exportingLogs ? null : () => Navigator.pop(context),
                               icon: const Icon(Icons.close, size: 16)),
                           const SizedBox(width: 4),
                         ])),
                     const Divider(),
                     Expanded(
-                        child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                          SizedBox(
-                              width: narrow ? 112 : 186,
-                              child: Column(children: [
-                                Padding(
-                                    padding: const EdgeInsets.all(10),
-                                    child: TextField(
-                                      controller: search,
-                                      onChanged: (_) => setState(() {}),
-                                      onSubmitted: (_) {
-                                        if (query.isNotEmpty &&
-                                            matches.isNotEmpty) {
-                                          navigate(matches.first.$1);
-                                        }
-                                      },
-                                      decoration: InputDecoration(
-                                          hintText: '搜索设置',
-                                          prefixIcon: narrow
-                                              ? null
-                                              : const Icon(Icons.search,
-                                                  size: 16),
-                                          suffixIcon: query.isEmpty
-                                              ? null
-                                              : IconButton(
-                                                  tooltip: '清除搜索',
-                                                  padding: EdgeInsets.zero,
-                                                  icon: const Icon(Icons.close,
-                                                      size: 14),
-                                                  onPressed: () => setState(
-                                                      () => search.clear())),
-                                          suffixIconConstraints:
-                                              const BoxConstraints.tightFor(
-                                                  width: 24, height: 24),
-                                          prefixIconConstraints:
-                                              const BoxConstraints(
-                                                  minWidth: 28),
-                                          contentPadding:
-                                              const EdgeInsets.symmetric(
-                                                  horizontal: 8, vertical: 7)),
-                                    )),
-                                Expanded(
-                                    child: ListView(children: [
-                                  if (matches.any((item) => item.$1 != 3))
-                                    InkWell(
-                                      onTap: () => setState(() =>
-                                          editorExpanded = !editorExpanded),
-                                      child: SizedBox(
-                                          height: 26,
-                                          child: Padding(
-                                            padding: const EdgeInsets.symmetric(
-                                                horizontal: 12),
-                                            child: Row(children: [
-                                              Icon(
-                                                  editorExpanded ||
-                                                          query.isNotEmpty
-                                                      ? Icons
-                                                          .keyboard_arrow_down
-                                                      : Icons.chevron_right,
-                                                  size: 16),
-                                              const SizedBox(width: 4),
-                                              const Text('编辑器',
-                                                  style:
-                                                      TextStyle(fontSize: 13)),
-                                            ]),
-                                          )),
-                                    ),
-                                  if (editorExpanded || query.isNotEmpty)
-                                    for (final item in matches
-                                        .where((item) => item.$1 != 3))
-                                      navigation(item.$1),
-                                  if (matches.any((item) => item.$1 == 3)) ...[
-                                    const SizedBox(height: 6),
-                                    navigation(3),
-                                  ],
-                                  if (matches.isEmpty)
-                                    const Padding(
-                                        padding: EdgeInsets.all(12),
-                                        child: Text('没有匹配项',
-                                            style: TextStyle(
-                                                fontSize: 12,
-                                                color: _SettingsColors.muted))),
-                                ])),
-                              ])),
-                          const VerticalDivider(width: 1),
-                          Expanded(
-                              child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Container(
-                                height: 40,
-                                padding: EdgeInsets.symmetric(
-                                    horizontal: narrow ? 14 : 20),
-                                alignment: Alignment.centerLeft,
-                                decoration: const BoxDecoration(
-                                    border: Border(
-                                        bottom: BorderSide(
-                                            color: _SettingsColors.divider))),
-                                child: Row(children: [
-                                  Expanded(
-                                      child: Text(
-                                    page == 3
-                                        ? titles[page]
-                                        : '编辑器  ›  ${titles[page]}',
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.w500),
-                                  )),
-                                  SizedBox(
-                                      width: 26,
-                                      height: 26,
-                                      child: IconButton(
-                                        padding: EdgeInsets.zero,
-                                        tooltip: '后退',
-                                        onPressed: historyIndex == 0
-                                            ? null
-                                            : () => stepHistory(-1),
-                                        icon: const Icon(Icons.arrow_back,
-                                            size: 15),
-                                      )),
-                                  SizedBox(
-                                      width: 26,
-                                      height: 26,
-                                      child: IconButton(
-                                        padding: EdgeInsets.zero,
-                                        tooltip: '前进',
-                                        onPressed:
-                                            historyIndex + 1 == history.length
+                        child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                      if (!narrow)
+                        ColoredBox(
+                            color: _SettingsColors.navigation,
+                            child: SizedBox(
+                                width: size.width < 650 ? 140 : 190,
+                                child: Column(children: [
+                                  Padding(
+                                      padding: const EdgeInsets.all(10),
+                                      child: TextField(
+                                        controller: search,
+                                        onChanged: (_) => setState(() {}),
+                                        onSubmitted: (_) {
+                                          if (query.isNotEmpty && matches.isNotEmpty) {
+                                            navigate(matches.first.$1);
+                                          }
+                                        },
+                                        decoration: InputDecoration(
+                                            hintText: '搜索设置',
+                                            prefixIcon: const Icon(Icons.search, size: 16),
+                                            suffixIcon: query.isEmpty
                                                 ? null
-                                                : () => stepHistory(1),
-                                        icon: const Icon(Icons.arrow_forward,
-                                            size: 15),
+                                                : IconButton(
+                                                    tooltip: '清除搜索',
+                                                    padding: EdgeInsets.zero,
+                                                    icon: const Icon(Icons.close, size: 14),
+                                                    onPressed: () => setState(() => search.clear())),
+                                            suffixIconConstraints:
+                                                const BoxConstraints.tightFor(width: 24, height: 24),
+                                            prefixIconConstraints: const BoxConstraints(minWidth: 28),
+                                            contentPadding:
+                                                const EdgeInsets.symmetric(horizontal: 8, vertical: 7)),
                                       )),
-                                ]),
-                              ),
+                                  Expanded(
+                                      child: ListView(children: [
+                                    if (matches.any((item) => item.$1 < 3))
+                                      InkWell(
+                                        onTap: () => setState(() => editorExpanded = !editorExpanded),
+                                        child: SizedBox(
+                                            height: 26,
+                                            child: Padding(
+                                              padding: const EdgeInsets.symmetric(horizontal: 12),
+                                              child: Row(children: [
+                                                Icon(
+                                                    editorExpanded || query.isNotEmpty
+                                                        ? Icons.keyboard_arrow_down
+                                                        : Icons.chevron_right,
+                                                    size: 16),
+                                                const SizedBox(width: 4),
+                                                const Text('编辑器', style: TextStyle(fontSize: 13)),
+                                              ]),
+                                            )),
+                                      ),
+                                    if (editorExpanded || query.isNotEmpty)
+                                      for (final item in matches.where((item) => item.$1 < 3))
+                                        navigation(item.$1),
+                                    const SizedBox(height: 6),
+                                    for (final item in matches.where((item) => item.$1 >= 3))
+                                      navigation(item.$1),
+                                    if (matches.isEmpty)
+                                      const Padding(
+                                          padding: EdgeInsets.all(12),
+                                          child: Text('没有匹配项',
+                                              style: TextStyle(fontSize: 12, color: _SettingsColors.muted))),
+                                  ])),
+                                ]))),
+                      if (!narrow) const VerticalDivider(width: 1),
+                      Expanded(
+                          child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Container(
+                            height: narrow ? 48 : 44,
+                            padding: EdgeInsets.symmetric(horizontal: narrow ? 14 : 20),
+                            alignment: Alignment.centerLeft,
+                            decoration: const BoxDecoration(
+                                border: Border(bottom: BorderSide(color: _SettingsColors.divider))),
+                            child: Row(children: [
                               Expanded(
-                                  child: page == 4 && !widget.aiEnabled
-                                      ? const Center(child: Text('开发中'))
-                                      : page == 4
-                                          ? Padding(
-                                              padding: EdgeInsets.all(
-                                                  narrow ? 14 : 20),
-                                              child: AiSettingsPane(
-                                                  store: widget.aiStore))
-                                          : SingleChildScrollView(
-                                              key: ValueKey(page),
-                                              padding: EdgeInsets.all(
-                                                  narrow ? 14 : 20),
-                                              child: content())),
-                            ],
-                          )),
-                        ])),
+                                  child: narrow
+                                      ? DropdownButton<int>(
+                                          isExpanded: true,
+                                          underline: const SizedBox(),
+                                          value: page,
+                                          items: [
+                                            for (final (index, title) in titles.indexed)
+                                              DropdownMenuItem(value: index, child: Text(title))
+                                          ],
+                                          onChanged: (value) {
+                                            if (value != null) navigate(value);
+                                          })
+                                      : Text(
+                                          page >= 3 ? titles[page] : '编辑器  ›  ${titles[page]}',
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
+                                        )),
+                              historyButton(-1),
+                              historyButton(1),
+                            ]),
+                          ),
+                          Expanded(
+                              child: page == 4 && !widget.aiEnabled
+                                  ? const Center(child: Text('开发中'))
+                                  : page == 4
+                                      ? Padding(
+                                          padding: EdgeInsets.all(narrow ? 14 : 20),
+                                          child: AiSettingsPane(store: widget.aiStore))
+                                      : SingleChildScrollView(
+                                          key: ValueKey(page),
+                                          padding: EdgeInsets.all(narrow ? 14 : 20),
+                                          child: content())),
+                        ],
+                      )),
+                    ])),
                     const Divider(),
                     Padding(
                         padding: const EdgeInsets.all(12),
-                        child: Row(
-                            mainAxisAlignment: MainAxisAlignment.end,
-                            children: [
+                        child: Align(
+                            alignment: Alignment.centerRight,
+                            child: Wrap(alignment: WrapAlignment.end, runSpacing: 6, children: [
                               if (page != 4)
                                 OutlinedButton(
                                     style: OutlinedButton.styleFrom(
-                                      backgroundColor:
-                                          _SettingsColors.background,
+                                      backgroundColor: _SettingsColors.background,
                                       foregroundColor: _SettingsColors.text,
-                                      side: const BorderSide(
-                                          color: _SettingsColors.controlBorder),
+                                      side: const BorderSide(color: _SettingsColors.controlBorder),
                                     ),
-                                    onPressed: applying
-                                        ? null
-                                        : () => Navigator.pop(context),
+                                    onPressed:
+                                        applying || exportingLogs ? null : () => Navigator.pop(context),
                                     child: const Text('取消')),
                               if (page != 4 && widget.onApply != null) ...[
                                 const SizedBox(width: 8),
                                 OutlinedButton(
-                                  onPressed:
-                                      modified && !applying ? apply : null,
+                                  onPressed: modified && !applying && !exportingLogs ? apply : null,
                                   child: const Text('应用'),
                                 ),
                               ],
@@ -799,12 +753,11 @@ class _EditorSettingsDialogState extends State<EditorSettingsDialog> {
                                     backgroundColor: _SettingsColors.accent,
                                     foregroundColor: Colors.white,
                                   ),
-                                  onPressed: applying
+                                  onPressed: applying || exportingLogs
                                       ? null
-                                      : () => Navigator.pop(
-                                          context, page == 4 ? null : draft),
+                                      : () => Navigator.pop(context, page == 4 ? null : draft),
                                   child: Text(page == 4 ? '关闭' : '确定')),
-                            ])),
+                            ]))),
                   ])),
             )));
   }

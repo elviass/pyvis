@@ -15,78 +15,45 @@ class EditorFindPanel extends StatelessWidget implements PreferredSizeWidget {
   Widget build(BuildContext context) {
     final state = controller.value;
     if (state == null) return const SizedBox.shrink();
+    Widget button(String label, IconData icon, VoidCallback action, {bool? selected}) =>
+        IconButton(tooltip: label, isSelected: selected, onPressed: action, icon: Icon(icon, size: 16));
+    Widget field(String hint, TextEditingController input, FocusNode focus,
+            {ValueChanged<String>? onSubmitted}) =>
+        Expanded(
+            child: TextField(
+                controller: input,
+                focusNode: focus,
+                style: const TextStyle(fontSize: 13),
+                decoration: InputDecoration(isDense: true, hintText: hint, border: InputBorder.none),
+                onSubmitted: onSubmitted));
+
     return Material(
         color: PyvisColors.surface,
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           SizedBox(
               height: 38,
               child: Row(children: [
-                IconButton(
-                    tooltip: '展开替换',
-                    onPressed: controller.toggleMode,
-                    icon: Icon(
-                        state.replaceMode
-                            ? Icons.expand_less
-                            : Icons.expand_more,
-                        size: 16)),
-                Expanded(
-                    child: TextField(
-                        controller: controller.findInputController,
-                        focusNode: controller.findInputFocusNode,
-                        style: const TextStyle(fontSize: 13),
-                        decoration: const InputDecoration(
-                            isDense: true,
-                            hintText: '查找',
-                            border: InputBorder.none),
-                        onSubmitted: (_) => controller.nextMatch())),
-                Text(
-                    state.option.regExp == null
-                        ? '正则无效'
-                        : '${state.result?.matches.length ?? 0} 处',
+                button(
+                    '展开替换', state.replaceMode ? Icons.expand_less : Icons.expand_more, controller.toggleMode),
+                field('查找', controller.findInputController, controller.findInputFocusNode,
+                    onSubmitted: (_) => controller.nextMatch()),
+                Text(state.option.regExp == null ? '正则无效' : '${state.result?.matches.length ?? 0} 处',
                     style: const TextStyle(fontSize: 11)),
-                IconButton(
-                    tooltip: '区分大小写',
-                    isSelected: state.option.caseSensitive,
-                    onPressed: controller.toggleCaseSensitive,
-                    icon: const Icon(Icons.text_fields, size: 16)),
-                IconButton(
-                    tooltip: '正则表达式',
-                    isSelected: state.option.regex,
-                    onPressed: controller.toggleRegex,
-                    icon: const Icon(Icons.code, size: 16)),
-                IconButton(
-                    tooltip: '上一个匹配',
-                    onPressed: controller.previousMatch,
-                    icon: const Icon(Icons.keyboard_arrow_up, size: 16)),
-                IconButton(
-                    tooltip: '下一个匹配',
-                    onPressed: controller.nextMatch,
-                    icon: const Icon(Icons.keyboard_arrow_down, size: 16)),
-                IconButton(
-                    tooltip: '关闭查找',
-                    onPressed: controller.close,
-                    icon: const Icon(Icons.close, size: 16)),
+                button('区分大小写', Icons.text_fields, controller.toggleCaseSensitive,
+                    selected: state.option.caseSensitive),
+                button('正则表达式', Icons.code, controller.toggleRegex, selected: state.option.regex),
+                button('上一个匹配', Icons.keyboard_arrow_up, controller.previousMatch),
+                button('下一个匹配', Icons.keyboard_arrow_down, controller.nextMatch),
+                button('关闭查找', Icons.close, controller.close),
               ])),
           if (state.replaceMode)
             SizedBox(
                 height: 38,
                 child: Row(children: [
                   const SizedBox(width: 48),
-                  Expanded(
-                      child: TextField(
-                          controller: controller.replaceInputController,
-                          focusNode: controller.replaceInputFocusNode,
-                          style: const TextStyle(fontSize: 13),
-                          decoration: const InputDecoration(
-                              isDense: true,
-                              hintText: '替换为',
-                              border: InputBorder.none))),
-                  TextButton(
-                      onPressed: controller.replaceMatch,
-                      child: const Text('替换')),
-                  TextButton(
-                      onPressed: controller.replaceAllMatches,
-                      child: const Text('全部替换'))
+                  field('替换为', controller.replaceInputController, controller.replaceInputFocusNode),
+                  TextButton(onPressed: controller.replaceMatch, child: const Text('替换')),
+                  TextButton(onPressed: controller.replaceAllMatches, child: const Text('全部替换'))
                 ])),
         ]));
   }

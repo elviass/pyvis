@@ -35,6 +35,145 @@ Future<void> loadedLine(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets(
+      'line mode follows definition, call and blank lines without showing unrelated nodes',
+      (tester) async {
+    final recording = Object();
+    late Map scene;
+    Widget panel(int seq) => MaterialApp(
+        home: Scaffold(
+            body: ComfyBlueprintPanel(
+                source: 'def add(x):\n    return x+1\n\nadd(1)\n',
+                filename: 'scope.py',
+                activeLine: seq == 3 ? 3 : 1,
+                trace: ReadingTrace(
+                    recording: recording,
+                    sequence: seq,
+                    line: seq == 3 ? 3 : 1,
+                    column: 0,
+                    syntax: seq == 1 ? 'FunctionDef' : null,
+                    function: seq == 2 ? 'add' : null),
+                onLineSelected: (_) {},
+                canvasBuilder: (_, data, callback) {
+                  scene = data;
+                  return const SizedBox(key: ValueKey('live-canvas'));
+                })));
+    await tester.pumpWidget(panel(1));
+    await parsed(tester);
+    await tester.tap(find.text('节点图'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('逐行'));
+    await loadedLine(tester);
+    expect(scene['key'], contains('main|line:1'));
+    final canvas = find.byKey(const ValueKey('live-canvas'));
+    final original = tester.element(canvas);
+    await tester.pumpWidget(panel(2));
+    await loadedLine(tester);
+    expect(scene['key'], contains('main/add@1|line:1'));
+    expect(tester.element(canvas), same(original));
+    await tester.pumpWidget(panel(3));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('第 3 行没有独立节点'), findsOneWidget);
+    expect(canvas, findsNothing);
+    await tester.pumpWidget(panel(4));
+    await loadedLine(tester);
+    expect(tester.element(canvas), same(original));
+  });
+
+  testWidgets(
+      'real branch nodes follow the recorded outcome, including a repeated line',
+      (tester) async {
+    late Map scene;
+    final recording = Object();
+    Widget panel(int seq, bool? taken) => MaterialApp(
+        home: Scaffold(
+            body: ComfyBlueprintPanel(
+                source: 'if x > 2:\n    print(x)\nelse:\n    print(0)\n',
+                filename: 'path.py',
+                activeLine: 1,
+                trace: ReadingTrace(
+                    recording: recording,
+                    sequence: seq,
+                    line: 1,
+                    column: 0,
+                    syntax: 'If',
+                    taken: taken,
+                    nextLine: taken == null
+                        ? null
+                        : taken
+                            ? 2
+                            : 4),
+                onLineSelected: (_) {},
+                canvasBuilder: (_, data, callback) {
+                  scene = data;
+                  return const SizedBox();
+                })));
+    await tester.pumpWidget(panel(1, true));
+    await parsed(tester);
+    await tester.tap(find.text('查看本行节点'));
+    await loadedLine(tester);
+    List<Map> arms() => (scene['nodes'] as List)
+        .cast<Map>()
+        .where((n) => n['kind'] == 'branch')
+        .toList();
+    expect(arms().singleWhere((n) => n['route'] == true)['arm'], true);
+    await tester.pumpWidget(panel(2, false));
+    await tester.pumpAndSettle();
+    expect(arms().singleWhere((n) => n['route'] == true)['arm'], false);
+    expect(arms().singleWhere((n) => n['route'] == true)['destination'], 4);
+    await tester.pumpWidget(panel(3, null));
+    await tester.pumpAndSettle();
+    expect(arms().every((n) => !n.containsKey('route')), isTrue);
+  });
+
+  testWidgets(
+      'revisiting a line refreshes node values and inspection can return to the recorded step',
+      (tester) async {
+    late Map scene;
+    late ValueChanged<Map> send;
+    final recording = Object();
+    Widget panel(int step) => MaterialApp(
+        home: Scaffold(
+            body: ComfyBlueprintPanel(
+                source: 'x=1\ny=x*3\n',
+                filename: 'revisit.py',
+                activeLine: 2,
+                trace: ReadingTrace(
+                    recording: recording,
+                    sequence: step,
+                    line: 2,
+                    column: 0,
+                    syntax: 'Assign',
+                    summary: '第 $step 次计算',
+                    observations: {
+                      'read:[2, 2, 2, 3]': '$step',
+                      'write:y': '${step * 3}'
+                    }),
+                onLineSelected: (_) {},
+                canvasBuilder: (_, data, callback) {
+                  scene = data;
+                  send = callback;
+                  return const SizedBox();
+                })));
+    await tester.pumpWidget(panel(1));
+    await parsed(tester);
+    await tester.tap(find.text('查看本行节点'));
+    await loadedLine(tester);
+    Iterable values() =>
+        (scene['nodes'] as List).map((n) => n['observed']).whereType<String>();
+    expect(values(), containsAll(['1', '3']));
+    await tester.pumpWidget(panel(2));
+    await tester.pumpAndSettle();
+    expect(values(), containsAll(['2', '6']));
+    expect(values(), isNot(contains('3')));
+    send({'action': 'source', 'line': 1});
+    await loadedLine(tester);
+    expect(values(), isEmpty);
+    await tester.tap(find.text('回到当前步'));
+    await loadedLine(tester);
+    expect(values(), containsAll(['2', '6']));
+  });
+
   testWidgets('opening line nodes follows the source cursor inside a function',
       (tester) async {
     Map<String, dynamic>? scene;

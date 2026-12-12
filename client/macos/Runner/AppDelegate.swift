@@ -9,9 +9,37 @@ class AppDelegate: FlutterAppDelegate {
   private var runState: [String: Bool] = [:]
   private var runMenu: NSMenu?
 
-  func bindEditorCommands(_ messenger: FlutterBinaryMessenger) {
+  private var windowedInset: Double = 92
+
+  private func toolbarInset(_ window: NSWindow, fullScreen: Bool) -> Double {
+    if fullScreen { return 0 }
+    if !window.styleMask.contains(.fullScreen), let content = window.contentView,
+       let zoom = window.standardWindowButton(.zoomButton), zoom.window === window {
+      let right = content.convert(zoom.bounds, from: zoom).maxX
+      if right > 40 { windowedInset = Double(right + 14) }
+    }
+    return windowedInset
+  }
+
+  @objc private func fullScreenChanged(_ notification: Notification) {
+    guard let window = notification.object as? NSWindow else { return }
+    let full = notification.name == NSWindow.willEnterFullScreenNotification ||
+               notification.name == NSWindow.didEnterFullScreenNotification
+    editorCommands?.invokeMethod("toolbarInset", arguments: toolbarInset(window, fullScreen: full))
+  }
+
+  func bindEditorCommands(_ messenger: FlutterBinaryMessenger, window: NSWindow) {
+    for name in [NSWindow.willEnterFullScreenNotification, NSWindow.willExitFullScreenNotification,
+                 NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
+      NotificationCenter.default.addObserver(self, selector: #selector(fullScreenChanged(_:)),
+                                             name: name, object: window)
+    }
     editorCommands = FlutterMethodChannel(name: "dev.pyvis/editor_commands", binaryMessenger: messenger)
-    editorCommands?.setMethodCallHandler { [weak self] call, result in
+    editorCommands?.setMethodCallHandler { [weak self, weak window] call, result in
+      if call.method == "toolbarInset", let window = window {
+        result(self?.toolbarInset(window, fullScreen: window.styleMask.contains(.fullScreen)))
+        return
+      }
       guard let values = call.arguments as? [String: Bool] else {
         result(FlutterMethodNotImplemented)
         return
@@ -58,11 +86,21 @@ class AppDelegate: FlutterAppDelegate {
       item.keyEquivalentModifierMask = modifiers
       return item
     }
-    func insertMenu(_ submenu: NSMenu) {
+    func submenuItem(_ submenu: NSMenu) -> NSMenuItem {
       let item = NSMenuItem(title: submenu.title, action: nil, keyEquivalent: "")
       item.submenu = submenu
+      return item
+    }
+    func insertMenu(_ submenu: NSMenu) {
       let index = menu.items.firstIndex { $0.submenu === NSApp.windowsMenu } ?? menu.numberOfItems
-      menu.insertItem(item, at: index)
+      menu.insertItem(submenuItem(submenu), at: index)
+    }
+    func addEditCommand(_ menu: NSMenu, _ title: String, _ name: String, _ key: String,
+                        _ modifiers: NSEvent.ModifierFlags = [.command]) {
+      let item = command(title, name, key, modifiers)
+      item.isEnabled = editState[name] ?? false
+      editItems[name] = item
+      menu.addItem(item)
     }
     if menu.items.contains(where: { $0.identifier?.rawValue == "pyvis-file" }) { return }
     let file = NSMenu(title: "文件")
@@ -73,9 +111,8 @@ class AppDelegate: FlutterAppDelegate {
     file.addItem(command("保存全部", "save", "s"))
     file.addItem(command("另存为…", "saveAs", "s", [.command, .shift]))
     file.addItem(command("关闭文件", "close", "w"))
-    let fileItem = NSMenuItem(title: "文件", action: nil, keyEquivalent: "")
+    let fileItem = submenuItem(file)
     fileItem.identifier = NSUserInterfaceItemIdentifier("pyvis-file")
-    fileItem.submenu = file
     menu.insertItem(fileItem, at: 1)
     if let view = menu.items.first(where: { $0.title == "视图" })?.submenu {
       view.insertItem(command("编辑代码", "showCode"), at: 0)
@@ -85,29 +122,22 @@ class AppDelegate: FlutterAppDelegate {
       tools.addItem(command("项目", "toggleProject"))
       tools.addItem(command("控制台", "toggleConsole"))
       tools.addItem(command("问题", "showProblems"))
-      let toolsItem = NSMenuItem(title: tools.title, action: nil, keyEquivalent: "")
-      toolsItem.submenu = tools
-      view.insertItem(toolsItem, at: 3)
+      view.insertItem(submenuItem(tools), at: 3)
       view.insertItem(.separator(), at: 4)
     }
     if let editItem = menu.items.first(where: { $0.title == "Edit" || $0.title == "编辑" }) {
       let edit = NSMenu(title: "编辑")
       edit.autoenablesItems = false
-      func editCommand(_ title: String, _ name: String, _ key: String, _ modifiers: NSEvent.ModifierFlags = [.command]) {
-        let item = command(title, name, key, modifiers)
-        editItems[name] = item
-        edit.addItem(item)
-      }
-      editCommand("撤销", "editUndo", "z")
-      editCommand("重做", "editRedo", "z", [.command, .shift])
+      addEditCommand(edit, "撤销", "editUndo", "z")
+      addEditCommand(edit, "重做", "editRedo", "z", [.command, .shift])
       edit.addItem(.separator())
-      editCommand("剪切", "editCut", "x")
-      editCommand("复制", "editCopy", "c")
-      editCommand("粘贴", "editPaste", "v")
-      editCommand("全选", "editSelectAll", "a")
+      addEditCommand(edit, "剪切", "editCut", "x")
+      addEditCommand(edit, "复制", "editCopy", "c")
+      addEditCommand(edit, "粘贴", "editPaste", "v")
+      addEditCommand(edit, "全选", "editSelectAll", "a")
       edit.addItem(.separator())
-      editCommand("查找…", "find", "f")
-      editCommand("替换…", "replace", "r")
+      addEditCommand(edit, "查找…", "find", "f")
+      addEditCommand(edit, "替换…", "replace", "r")
       editItem.title = "编辑"
       editItem.submenu = edit
       refreshEditItems()
@@ -123,34 +153,23 @@ class AppDelegate: FlutterAppDelegate {
 
     let code = NSMenu(title: "代码")
     code.autoenablesItems = false
-    func addEditorAction(_ title: String, _ name: String, _ key: String, _ modifiers: NSEvent.ModifierFlags) {
-      let item = command(title, name, key, modifiers)
-      item.isEnabled = editState[name] ?? false
-      editItems[name] = item
-      code.addItem(item)
-    }
-    addEditorAction("复制行或选区", "duplicateCode", "d", [.command])
-    addEditorAction("在下方另起一行", "startNewLine", "\r", [.shift])
-    addEditorAction("完成当前语句", "completeStatement", "\r", [.command, .shift])
+    addEditCommand(code, "复制行或选区", "duplicateCode", "d", [.command])
+    addEditCommand(code, "在下方另起一行", "startNewLine", "\r", [.shift])
+    addEditCommand(code, "完成当前语句", "completeStatement", "\r", [.command, .shift])
     code.addItem(.separator())
     code.addItem(command("重新格式化代码", "format", "l", [.command, .option]))
     code.addItem(command("优化导入", "imports", "o", [.command, .option]))
     code.addItem(.separator())
-    addEditorAction("显示上下文操作", "intentions", "\r", [.option])
+    addEditCommand(code, "显示上下文操作", "intentions", "\r", [.option])
     code.addItem(command("参数信息", "parameters", "p"))
     code.addItem(command("快速文档", "documentation", String(UnicodeScalar(NSF1FunctionKey)!), []))
     code.addItem(.separator())
     code.addItem(command("检查代码", "check"))
     let refactor = NSMenu(title: "重构")
     refactor.autoenablesItems = false
-    let rename = command("重命名变量…", "renameVariable", String(UnicodeScalar(NSF6FunctionKey)!), [.shift])
-    editItems["renameVariable"] = rename
-    rename.isEnabled = editState["renameVariable"] ?? false
-    refactor.addItem(rename)
+    addEditCommand(refactor, "重命名变量…", "renameVariable", String(UnicodeScalar(NSF6FunctionKey)!), [.shift])
     code.addItem(.separator())
-    let refactorItem = NSMenuItem(title: "重构", action: nil, keyEquivalent: "")
-    refactorItem.submenu = refactor
-    code.addItem(refactorItem)
+    code.addItem(submenuItem(refactor))
     insertMenu(code)
 
     let run = NSMenu(title: "运行")
@@ -202,17 +221,20 @@ class AppDelegate: FlutterAppDelegate {
     // A development launch must also reveal the editor when another app is fullscreen.
     DispatchQueue.main.async {
       self.installEditorMenus()
-      self.mainFlutterWindow?.collectionBehavior.insert(.moveToActiveSpace)
-      self.mainFlutterWindow?.makeKeyAndOrderFront(nil)
+      self.showMainWindow()
       NSApp.activate(ignoringOtherApps: true)
     }
   }
 
   override func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-    mainFlutterWindow?.collectionBehavior.insert(.moveToActiveSpace)
-    mainFlutterWindow?.makeKeyAndOrderFront(nil)
+    showMainWindow()
     sender.activate(ignoringOtherApps: true)
     return true
+  }
+
+  private func showMainWindow() {
+    mainFlutterWindow?.collectionBehavior.insert(.moveToActiveSpace)
+    mainFlutterWindow?.makeKeyAndOrderFront(nil)
   }
 
   override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

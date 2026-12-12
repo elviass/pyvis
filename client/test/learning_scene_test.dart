@@ -1,3 +1,4 @@
+import 'package:pyvis_editor/reading_flow_trace.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
@@ -18,6 +19,27 @@ void main() {
       events
     );
   }
+
+  test('same source positions display only values observed at this stop', () {
+    final (event, events) = record('math', 3);
+    expect(stepSummary(event, events), '20 × 3 → 60，存入 total');
+    final trace = ReadingTrace.forEvent({
+      ...event,
+      'column': 0,
+      'assigned_names': ['total']
+    }, events)!;
+    final node = {
+      'statement_id': 'main:3:0:Assign',
+      'kind': 'write',
+      'symbol': 'total'
+    };
+    expect(trace.observedValue(node), '60');
+    expect(trace.observedValue({...node, 'statement_id': 'main:3:8:Assign'}),
+        isNull);
+    expect(trace.observedValue({...node, 'context': true}), isNull);
+    final (check, steps) = record('math', 4);
+    expect(stepSummary(check, steps), '60 ≥ 50 → 成立，走到第 5 行');
+  });
 
   test(
       'calculation shows actual values and one destination without interpreter identifiers',

@@ -18,11 +18,7 @@ class EmptyEditor extends StatefulWidget {
   final ValueChanged<EmptyEditorAction> onAction;
   final ValueChanged<List<String>> onDrop;
   const EmptyEditor(
-      {super.key,
-      required this.mac,
-      required this.active,
-      required this.onAction,
-      required this.onDrop});
+      {super.key, required this.mac, required this.active, required this.onAction, required this.onDrop});
   @override
   State<EmptyEditor> createState() => _EmptyEditorState();
 }
@@ -32,13 +28,11 @@ class _EmptyEditorState extends State<EmptyEditor> {
   bool hovering = false;
   KeyEventResult handleKey(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
-    final shift = event.logicalKey == LogicalKeyboardKey.shiftLeft ||
-        event.logicalKey == LogicalKeyboardKey.shiftRight;
+    final shift =
+        event.logicalKey == LogicalKeyboardKey.shiftLeft || event.logicalKey == LogicalKeyboardKey.shiftRight;
     final previous = lastShift;
     lastShift = shift ? event.timeStamp : null;
-    if (shift &&
-        previous != null &&
-        event.timeStamp - previous < const Duration(milliseconds: 400)) {
+    if (shift && previous != null && event.timeStamp - previous < const Duration(milliseconds: 400)) {
       lastShift = null;
       widget.onAction(EmptyEditorAction.search);
       return KeyEventResult.handled;
@@ -65,10 +59,9 @@ class _EmptyEditorState extends State<EmptyEditor> {
                 (LogicalKeyboardKey.semicolon, EmptyEditorAction.navigate)
               ])
                 SingleActivator(key,
-                        meta: widget.mac,
-                        control: !widget.mac,
-                        shift: action == EmptyEditorAction.navigate):
-                    () => widget.onAction(action)
+                    meta: widget.mac,
+                    control: !widget.mac,
+                    shift: action == EmptyEditorAction.navigate): () => widget.onAction(action)
             },
             child: Focus(
                 autofocus: active,
@@ -77,8 +70,7 @@ class _EmptyEditorState extends State<EmptyEditor> {
                   constraints: const BoxConstraints.expand(),
                   decoration: BoxDecoration(
                     color: PyvisColors.background,
-                    border:
-                        hovering ? Border.all(color: PyvisColors.accent) : null,
+                    border: hovering ? Border.all(color: PyvisColors.accent) : null,
                   ),
                 ))));
   }

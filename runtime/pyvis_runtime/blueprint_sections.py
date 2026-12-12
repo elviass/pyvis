@@ -1,31 +1,9 @@
 """Readable whole-scope projection; references never alter the Python program."""
 import ast
-from .blueprint_regions import detailed_specs
+from collections import defaultdict
+from .blueprint_regions import COMPOUND_STATEMENTS, detailed_specs, initial_assignment, statement_title
 from .blueprint_teaching import lesson
 from .blueprint_flow import flow_tree
-
-
-def _title(stmt):
-    if isinstance(stmt, ast.Try): return '异常保护'
-    if isinstance(stmt, (ast.With, ast.AsyncWith)): return '上下文管理'
-    if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str): return '程序说明'
-    if isinstance(stmt, ast.If): return '判断与分支'
-    if isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)): return '循环'
-    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)): return f'定义函数 {stmt.name}'
-    if isinstance(stmt, ast.ClassDef): return f'定义类 {stmt.name}'
-    if isinstance(stmt, ast.Return): return '返回结果'
-    if isinstance(stmt, (ast.Import, ast.ImportFrom)): return '导入工具'
-    if isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-        targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
-        names = ', '.join(ast.unparse(t) for t in targets)
-        return f'计算 {names}'
-    if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
-        return '输出' if ast.unparse(stmt.value.func) == 'print' else f'调用 {ast.unparse(stmt.value.func)}'
-    return f'第 {stmt.lineno} 行'
-
-
-def _initial(stmt):
-    return isinstance(stmt, (ast.Assign, ast.AnnAssign)) and isinstance(stmt.value, ast.Constant)
 
 
 def whole_views(builder, scope_bodies):
@@ -36,23 +14,25 @@ def whole_views(builder, scope_bodies):
         lookup = {n['id']: n for n in nodes}
         edges = [dict(e) for e in builder.edges if e['from'] in lookup and e['to'] in lookup]
         detailed = len(nodes) > 140 or any(n['kind'] in ('try', 'context_enter') for n in nodes)
-        structured = detailed or any(isinstance(stmt, (ast.If, ast.While, ast.For, ast.AsyncFor, ast.Try, ast.With, ast.AsyncWith)) for stmt in scope_bodies.get(scope_id, []))
+        body = scope_bodies.get(scope_id, [])
+        structured = detailed or any(isinstance(stmt, COMPOUND_STATEMENTS) for stmt in body)
         if structured:
             specs = detailed_specs(builder, scope_id, nodes)
             for i, spec in enumerate(specs):
                 spec['id'] = f'{scope_id}:section:{i}'
-                for n in nodes:
-                    if n['id'] in spec['members']: n['section_id'] = spec['id']
+                for node_id in spec['members']:
+                    lookup[node_id]['section_id'] = spec['id']
         else:
             specs = []
-            for stmt in scope_bodies.get(scope_id, []):
-                if _initial(stmt) and specs and specs[-1]['initial']:
+            for stmt in body:
+                initial = initial_assignment(stmt)
+                if initial and specs and specs[-1]['initial']:
                     specs[-1]['end_line'] = stmt.end_lineno
                     specs[-1]['statements'].append(stmt)
                 else:
-                    specs.append(dict(title='初始化变量' if _initial(stmt) else _title(stmt),
+                    specs.append(dict(title='初始化变量' if initial else statement_title(stmt),
                                       line=stmt.lineno, end_line=stmt.end_lineno,
-                                      initial=_initial(stmt), statements=[stmt]))
+                                      initial=initial, statements=[stmt]))
             # Entry and formal parameters belong to their own visible region.
             if nodes and (not specs or any(n['line'] < specs[0]['line'] for n in nodes)):
                 first = specs[0]['line'] if specs else max(n['line'] for n in nodes) + 1
@@ -93,13 +73,25 @@ def whole_views(builder, scope_bodies):
             else:
                 projected.append(edge)
 
-        def arrange_base(group, wrap=False):
+        section_nodes = defaultdict(list)
+        section_edges = defaultdict(list)
+        membership = {}
+        for node in nodes:
+            section = node.get('section_id')
+            membership[node['id']] = section
+            section_nodes[section].append(node)
+        for edge in projected:
+            section = membership[edge['from']]
+            if membership[edge['to']] == section and edge['kind'] != 'reference':
+                section_edges[section].append(edge)
+
+        def arrange_base(group, edges):
             if not group: return 0, 0
             group.sort(key=lambda n: n['kind'] != 'reference')
             ids = {n['id'] for n in group}
             layout = type(builder)('')
             layout.nodes = group
-            layout.edges = [e for e in projected if e['from'] in ids and e['to'] in ids and e['kind'] != 'reference']
+            layout.edges = [e for e in edges if e['from'] in ids and e['to'] in ids]
             layout.scopes = [dict(id=scope_id, name=scope['name'])]
             layout.layout()
             # Leave wider routing corridors between columns and rows.
@@ -108,7 +100,7 @@ def whole_views(builder, scope_bodies):
                 n['_column'] = columns.index(n['x'])
                 n['x'] += n['_column'] * 16
                 n['y'] *= 1.15
-            if wrap and len(columns) > 4:
+            if len(columns) > 4:
                 band_top = 0
                 for start in range(0, len(columns), 4):
                     # Keep expanded content readable without shrinking the canvas.
@@ -119,7 +111,7 @@ def whole_views(builder, scope_bodies):
                     band_top = max(n['y'] + n['height'] for n in band) + 64
             return max(n['x'] + n['width'] for n in group), max(n['y'] + n['height'] for n in group)
 
-        def arrange(group):
+        def arrange(group, edges):
             rows = {}
             for n in group: rows.setdefault(n.get('statement_id'), []).append(n)
             top, width = 0, 0
@@ -128,8 +120,8 @@ def whole_views(builder, scope_bodies):
                 if any(n['kind'] == 'condition' for n in row):
                     members = {n['id']: n for n in row}
                     adjacency = {id: set() for id in members}
-                    for edge in projected:
-                        if edge['kind'] != 'reference' and edge['from'] in members and edge['to'] in members:
+                    for edge in edges:
+                        if edge['from'] in members and edge['to'] in members:
                             adjacency[edge['from']].add(edge['to'])
                             adjacency[edge['to']].add(edge['from'])
                     components, visited = [], set()
@@ -146,7 +138,7 @@ def whole_views(builder, scope_bodies):
                     # Show the condition before loop state used only by later statements.
                     components.sort(key=lambda c: not any(n['kind'] == 'condition' for n in c))
                 for component in components:
-                    w, h = arrange_base(component, wrap=True)
+                    w, h = arrange_base(component, edges)
                     for n in component: n['y'] += top
                     top += h + 48
                     width = max(width, w)
@@ -154,9 +146,8 @@ def whole_views(builder, scope_bodies):
 
         sections, top = [], 24
         for spec in specs:
-            group = [n for n in nodes if n.get('section_id') == spec['id']]
-            lanes = []
-            width, height = arrange(group)
+            group = section_nodes[spec['id']]
+            width, height = arrange(group, section_edges[spec['id']])
             for n in group:
                 n['x'] += 148
                 n['y'] += top + 100
@@ -171,9 +162,9 @@ def whole_views(builder, scope_bodies):
                                            '异常处理后的继续路径': 'Join'}.get(spec['title'],
                                            type(spec['statements'][0]).__name__ if spec['statements'] else 'Entry'),
                                  path=spec.get('path', []), teaching=teaching,
-                                 lanes=[dict(l, y=l['y'] + top + 100) for l in lanes]))
+                                 lanes=[]))
             top += height + 184
-        tree = flow_tree(scope_id, scope_bodies.get(scope_id, []), specs) if structured else dict(kind='sequence', children=[dict(kind='section', id=s['id']) for s in sections])
+        tree = flow_tree(scope_id, body, specs) if structured else dict(kind='sequence', children=[dict(kind='section', id=s['id']) for s in sections])
         views.append(dict(scope=scope_id, detailed=detailed, flow_tree=tree, nodes=nodes, edges=projected, sections=sections,
                           section_links=links,
                           width=max((s['x'] + s['width'] + 32 for s in sections), default=500), height=top))

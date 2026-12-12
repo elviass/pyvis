@@ -3,7 +3,9 @@ import ast
 
 
 def text(node):
-    return ast.unparse(node)[:100] if node is not None else ''
+    if node is None: return ''
+    if isinstance(node, ast.Name): return node.id[:100]
+    return ast.unparse(node)[:100]
 
 
 def condition(node):
@@ -28,12 +30,18 @@ def input_steps(node):
     return [('读取用户输入', 'input'), *operations] if isinstance(node, ast.Call) and text(node.func) == 'input' else []
 
 
+CALCULATIONS = {
+    ast.Add: '将 {} 与 {} 相加', ast.Sub: '从 {} 中减去 {}',
+    ast.Mult: '将 {} 与 {} 相乘', ast.Div: '用 {} 除以 {}',
+    ast.Mod: '计算 {} 除以 {} 的余数',
+}
+
+
 def calculation(node):
     if not isinstance(node, ast.BinOp): return text(node)
-    left, right = text(node.left), text(node.right)
-    return {ast.Add: f'将 {left} 与 {right} 相加', ast.Sub: f'从 {left} 中减去 {right}',
-            ast.Mult: f'将 {left} 与 {right} 相乘', ast.Div: f'用 {left} 除以 {right}',
-            ast.Mod: f'计算 {left} 除以 {right} 的余数'}.get(type(node.op), f'计算 {text(node)}')
+    template = CALCULATIONS.get(type(node.op))
+    if template is None: return f'计算 {text(node)}'
+    return template.format(text(node.left), text(node.right))
 
 
 def referenced_names(node):
@@ -58,10 +66,10 @@ def summary(stmt):
         return f'更新 {target} 的值'
     if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
         targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
-        target, value = '、'.join(text(t) for t in targets), text(stmt.value)
+        target = '、'.join(text(t) for t in targets)
         if input_steps(stmt.value): return f'读取并处理用户输入，赋给 {target}'
         if isinstance(stmt.value, ast.BinOp): return f'{calculation(stmt.value)}，将结果赋给 {target}'
-        return f'将 {value} 赋给 {target}'
+        return f'将 {text(stmt.value)} 赋给 {target}'
     if isinstance(stmt, ast.Expr):
         if isinstance(stmt.value, ast.Call):
             name = text(stmt.value.func)
@@ -127,8 +135,8 @@ def lesson(statements, section_title=''):
         result['explanation'] = '每轮开始前判断条件。条件成立时执行循环体，正常完成本轮后再次判断；条件不成立时退出循环。' if isinstance(stmt, ast.While) else '每次读取一个元素并执行循环体；所有元素处理完成后，继续后续代码。'
         if isinstance(stmt, ast.While) and isinstance(stmt.test, ast.Constant) and stmt.test.value is True:
             result['explanation'] = '条件始终成立，因此会重复执行循环体；退出循环需要执行 break、return 或发生异常等情况。'
-        if isinstance(stmt, ast.While) and referenced_names(stmt.test):
-            result['explanation'] = f'读取变量 {referenced_names(stmt.test)} 的当前值并判断条件。条件成立时执行循环体，正常完成本轮后再次判断；不成立时退出。'
+        if isinstance(stmt, ast.While) and (names := referenced_names(stmt.test)):
+            result['explanation'] = f'读取变量 {names} 的当前值并判断条件。条件成立时执行循环体，正常完成本轮后再次判断；不成立时退出。'
         result['steps'] = [step('判断循环条件' if isinstance(stmt, ast.While) else '读取下一个元素', stmt, 'check', 'condition')]
         result['steps'] += [step(summary(child), child) for child in stmt.body[:3]]
         if len(stmt.body) > 3: result['steps'].append(step('继续执行本轮后续步骤', stmt.body[3]))

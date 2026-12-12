@@ -11,8 +11,7 @@ class RuntimeAdapter {
   static String? _androidHome;
   static String? _androidNative;
   static Future<void>? _preparation;
-  static Future<void> prepareBundledRuntime(
-      {AssetBundle? bundle, Directory? workspace}) async {
+  static Future<void> prepareBundledRuntime({AssetBundle? bundle, Directory? workspace}) async {
     if (_preparedRoot != null) return;
     try {
       await (_preparation ??= _prepare(bundle, workspace));
@@ -21,33 +20,29 @@ class RuntimeAdapter {
     }
   }
 
-  static Future<void> _prepare(
-      AssetBundle? bundle, Directory? workspace) async {
+  static Future<void> _prepare(AssetBundle? bundle, Directory? workspace) async {
     if (Platform.isAndroid && bundle == null && workspace == null) {
-      final paths = await const MethodChannel('dev.pyvis/workspace')
-          .invokeMapMethod<String, String>('prepareExamples');
+      final paths =
+          await const MethodChannel('dev.pyvis/workspace').invokeMapMethod<String, String>('prepareExamples');
       if (paths == null) throw StateError('无法定位安卓学习工作区');
       _androidHome = paths['home']!;
       _androidNative = paths['native']!;
       _preparedRoot = paths['root']!;
       return;
     }
-    final home =
-        Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'];
+    final home = Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'];
     if (home == null) throw StateError('无法定位本机学习工作区');
     final support = Platform.isMacOS
         ? p.join(home, 'Library', 'Application Support')
         : (Platform.environment['APPDATA'] ?? p.join(home, '.local', 'share'));
-    final folder =
-        workspace ?? Directory(p.join(support, 'Pyvis', 'learning-workspace'));
+    final folder = workspace ?? Directory(p.join(support, 'Pyvis', 'learning-workspace'));
     final assets = bundle ?? rootBundle;
     await folder.create(recursive: true);
     if (Platform.isWindows && bundle == null && _windowsRuntime.existsSync()) {
       final examples = Directory(p.join(_executableDir, 'data', 'examples'));
       await for (final source in examples.list(recursive: true)) {
         if (source is! File || !source.path.endsWith('.py')) continue;
-        final dest = File(p.join(folder.path, 'examples',
-            p.relative(source.path, from: examples.path)));
+        final dest = File(p.join(folder.path, 'examples', p.relative(source.path, from: examples.path)));
         if (await dest.exists()) continue;
         await dest.parent.create(recursive: true);
         await source.copy(dest.path);
@@ -61,9 +56,7 @@ class RuntimeAdapter {
         continue;
       }
       final relative = key.substring(3);
-      if (relative
-              .split('/')
-              .any((part) => part.startsWith('.') || part == '__pycache__') ||
+      if (relative.split('/').any((part) => part.startsWith('.') || part == '__pycache__') ||
           relative.endsWith('.pyc')) {
         continue;
       }
@@ -72,8 +65,7 @@ class RuntimeAdapter {
       if (key.startsWith('../examples/') && await file.exists()) continue;
       await file.parent.create(recursive: true);
       final data = await assets.load(key);
-      await file.writeAsBytes(
-          data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes));
+      await file.writeAsBytes(data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes));
     }
     _preparedRoot = folder.path;
   }
@@ -83,8 +75,7 @@ class RuntimeAdapter {
   final void Function(Map<String, dynamic>) onEvent;
   final void Function(String, String, int?) onFailure;
   final void Function(String, Map<String, Object?>)? onTransport;
-  RuntimeAdapter(
-      {required this.onEvent, required this.onFailure, this.onTransport});
+  RuntimeAdapter({required this.onEvent, required this.onFailure, this.onTransport});
 
   static String get root {
     final prepared = _preparedRoot;
@@ -101,15 +92,13 @@ class RuntimeAdapter {
   }
 
   static String get _executableDir => p.dirname(Platform.resolvedExecutable);
-  static Directory get _windowsRuntime =>
-      Directory(p.join(_executableDir, 'data', 'runtime'));
+  static Directory get _windowsRuntime => Directory(p.join(_executableDir, 'data', 'runtime'));
 
   static String get pythonExecutable {
     if (Platform.isAndroid) return p.join(_androidNative!, 'libpyvis_cli.so');
     if (Platform.isMacOS && _executableDir.endsWith('.app/Contents/MacOS')) {
       final arch = Abi.current() == Abi.macosArm64 ? 'arm64' : 'x86_64';
-      return p.join(p.dirname(_executableDir), 'Resources', 'cpython', arch,
-          'python', 'bin', 'python3');
+      return p.join(p.dirname(_executableDir), 'Resources', 'cpython', arch, 'python', 'bin', 'python3');
     }
     if (Platform.isWindows && _windowsRuntime.existsSync()) {
       return p.join(_executableDir, 'python', 'python.exe');
@@ -161,15 +150,11 @@ class RuntimeAdapter {
     }
   }
 
-  Future<void> start(String entry, String project,
-      {bool demo = false, int? runId}) async {
+  Future<void> start(String entry, String project, {bool demo = false, int? runId}) async {
     stop();
     final generation = _generation;
     if (Platform.isAndroid) await prepareBundledRuntime();
-    if (!Platform.isAndroid &&
-        !Platform.isWindows &&
-        !Platform.isMacOS &&
-        !Platform.isLinux) {
+    if (!Platform.isAndroid && !Platform.isWindows && !Platform.isMacOS && !Platform.isLinux) {
       throw UnsupportedError('移动端嵌入式运行桥尚未实现');
     }
     final python = pythonExecutable;
@@ -196,39 +181,35 @@ class RuntimeAdapter {
       return;
     }
     _process = process;
-    onTransport
-        ?.call('worker_started', {'duration_ms': startup.elapsedMilliseconds});
+    onTransport?.call('worker_started', {'duration_ms': startup.elapsedMilliseconds});
     var finished = false;
     final stdoutDone = Completer<void>();
-    process.stdout
-        .transform(utf8.decoder)
-        .transform(const LineSplitter())
-        .listen(
-            (line) {
-              if (_process != process) return;
-              try {
-                final event = jsonDecode(line) as Map<String, dynamic>;
-                if (event['kind'] == 'finished') finished = true;
-                onEvent(event);
-              } catch (e) {
-                onFailure('执行记录解析失败：$e', 'worker_protocol_error', null);
-              }
-            },
-            onDone: () => stdoutDone.complete(),
-            onError: (Object error) {
-              if (!stdoutDone.isCompleted) stdoutDone.complete();
-              if (_process == process) {
-                onFailure('读取执行记录失败：$error', 'worker_read_error', null);
-              }
-            });
+    process.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen(
+        (line) {
+          if (_process != process) return;
+          try {
+            final event = jsonDecode(line) as Map<String, dynamic>;
+            if (event['kind'] == 'finished') finished = true;
+            onEvent(event);
+          } catch (e) {
+            onFailure('执行记录解析失败：$e', 'worker_protocol_error', null);
+          }
+        },
+        onDone: () => stdoutDone.complete(),
+        onError: (Object error) {
+          if (!stdoutDone.isCompleted) stdoutDone.complete();
+          if (_process == process) {
+            onFailure('读取执行记录失败：$error', 'worker_read_error', null);
+          }
+        });
     // stderr may contain warnings from libraries or child processes.
     void reportDiagnostic(String text) {
       if (_process == process) onEvent({'kind': 'stderr', 'text': text});
     }
 
-    process.stderr.transform(const Utf8Decoder(allowMalformed: true)).listen(
-        reportDiagnostic,
-        onError: (Object error) => reportDiagnostic('读取运行诊断失败：$error\n'));
+    process.stderr
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .listen(reportDiagnostic, onError: (Object error) => reportDiagnostic('读取运行诊断失败：$error\n'));
     process.exitCode.then((code) async {
       await stdoutDone.future;
       if (_process != process) return;
@@ -246,8 +227,7 @@ class RuntimeAdapter {
 
   void command(String action, [String? text]) {
     if (_process != null) onTransport?.call('worker_command', {'kind': action});
-    _process?.stdin.writeln(
-        jsonEncode({'action': action, if (text != null) 'text': text}));
+    _process?.stdin.writeln(jsonEncode({'action': action, if (text != null) 'text': text}));
   }
 
   void stop() {
