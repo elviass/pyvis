@@ -1,3 +1,4 @@
+import 'log_time_zone.dart';
 import 'session_log.dart';
 import 'run_history.dart';
 import 'pyvis_theme.dart';
@@ -15,6 +16,7 @@ class EditorPreferences {
   bool softWrap, miniMap, lineNumbers, highlightCurrentLine, autoClosePairs;
   bool warnBeforeSharingAiContext;
   bool deepLogging;
+  LogTimeZone logTimeZone;
   Set<String> inspections;
   Set<String> dictionaryWords;
   EditorPreferences(
@@ -26,6 +28,7 @@ class EditorPreferences {
       this.autoClosePairs = true,
       this.warnBeforeSharingAiContext = true,
       this.deepLogging = false,
+      this.logTimeZone = LogTimeZone.system,
       Set<String>? inspections,
       Set<String>? dictionaryWords})
       : inspections = inspections ?? {'syntax', 'types', 'references', 'unused', 'style', 'spelling'},
@@ -34,6 +37,7 @@ class EditorPreferences {
       fontSize:
           (json['font_size'] is num ? (json['font_size'] as num).toDouble() : 14).clamp(10, 28).toDouble(),
       deepLogging: json['deep_logging'] == true,
+      logTimeZone: LogTimeZone(json['log_time_zone']),
       softWrap: json['soft_wrap'] == true,
       miniMap: json['mini_map'] != false,
       lineNumbers: json['line_numbers'] != false,
@@ -52,6 +56,7 @@ class EditorPreferences {
         'dictionary_words': dictionaryWords.toList(),
         'font_size': fontSize,
         'deep_logging': deepLogging,
+        'log_time_zone': logTimeZone.id,
         'soft_wrap': softWrap,
         'mini_map': miniMap,
         'line_numbers': lineNumbers,
@@ -184,10 +189,77 @@ class _EditorSettingsDialogState extends State<EditorSettingsDialog> {
             icon: Icon(step < 0 ? Icons.arrow_back : Icons.arrow_forward, size: 15)));
   }
 
+  bool get logSettingsChanged =>
+      draft.deepLogging != applied['deep_logging'] || draft.logTimeZone.id != applied['log_time_zone'];
+
+  Future<void> chooseLogTimeZone() async {
+    final now = DateTime.now();
+    final zones = LogTimeZone.ids.map(LogTimeZone.new).toList();
+    var searchText = '';
+    final selected = await showDialog<LogTimeZone>(
+      context: context,
+      builder: (context) => StatefulBuilder(builder: (context, update) {
+        final matches = zones
+            .where((zone) =>
+                searchText.isEmpty ||
+                zone.label.toLowerCase().replaceAll('_', ' ').contains(searchText) ||
+                zone.offset(now).toLowerCase().contains(searchText))
+            .toList();
+        return Dialog(
+          insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+          child: SizedBox(
+              width: 420,
+              height: 500,
+              child: Column(children: [
+                Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 4, 8),
+                    child: Row(children: [
+                      const Expanded(child: Text('日志时区')),
+                      IconButton(
+                          tooltip: '关闭',
+                          icon: const Icon(Icons.close),
+                          onPressed: () => Navigator.pop(context)),
+                    ])),
+                Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: TextField(
+                      decoration:
+                          const InputDecoration(hintText: '搜索城市、时区或 UTC 偏移', prefixIcon: Icon(Icons.search)),
+                      onChanged: (text) =>
+                          update(() => searchText = text.trim().toLowerCase().replaceAll('_', ' ')),
+                    )),
+                Expanded(
+                    child: matches.isEmpty
+                        ? const Center(child: Text('没有匹配的时区'))
+                        : ListView.builder(
+                            key: ValueKey(searchText),
+                            itemCount: matches.length,
+                            itemBuilder: (_, index) {
+                              final zone = matches[index];
+                              final active = zone.id == draft.logTimeZone.id;
+                              return ListTile(
+                                selected: active,
+                                title: Text(zone.label, style: const TextStyle(fontSize: 14)),
+                                subtitle: Text(zone.offset(now)),
+                                trailing: active ? const Icon(Icons.check, size: 18) : null,
+                                onTap: () => Navigator.pop(context, zone),
+                              );
+                            })),
+              ])),
+        );
+      }),
+    );
+    if (!mounted || selected == null) return;
+    setState(() {
+      draft.logTimeZone = selected;
+      exportResult = null;
+    });
+  }
+
   bool get modified {
     final inspections = applied['inspections'] as List<String>;
     return draft.fontSize != applied['font_size'] ||
-        draft.deepLogging != applied['deep_logging'] ||
+        logSettingsChanged ||
         draft.softWrap != applied['soft_wrap'] ||
         draft.miniMap != applied['mini_map'] ||
         draft.lineNumbers != applied['line_numbers'] ||
@@ -419,6 +491,19 @@ class _EditorSettingsDialogState extends State<EditorSettingsDialog> {
                 label: const Text('查看日志与诊断'))),
       ],
       if (page == 5) ...[
+        section('时间与编码'),
+        Wrap(spacing: 10, crossAxisAlignment: WrapCrossAlignment.center, children: [
+          const Text('日志时区', style: TextStyle(fontSize: 13)),
+          OutlinedButton.icon(
+            onPressed: applying || exportingLogs ? null : chooseLogTimeZone,
+            icon: const Icon(Icons.public, size: 16),
+            label: Text('${draft.logTimeZone.label}（${draft.logTimeZone.offset(DateTime.now())}）'),
+          ),
+        ]),
+        const SizedBox(height: 6),
+        const Text('日志编码为 UTF-8。所选时区用于运行历史和导出摘要，原始日志使用 UTC。',
+            style: TextStyle(fontSize: 12, height: 1.5, color: _SettingsColors.muted)),
+        const SizedBox(height: 18),
         section('记录与导出'),
         const Text('普通日志记录启动、文件操作和运行结果。最多保留 7 天内的 5 次会话。',
             style: TextStyle(fontSize: 13, height: 1.55, color: _SettingsColors.muted)),
@@ -430,12 +515,10 @@ class _EditorSettingsDialogState extends State<EditorSettingsDialog> {
           Wrap(spacing: 12, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
             OutlinedButton.icon(
                 icon: const Icon(Icons.download_outlined, size: 17),
-                onPressed: applying || exportingLogs || draft.deepLogging != applied['deep_logging']
-                    ? null
-                    : exportLogs,
+                onPressed: applying || exportingLogs || logSettingsChanged ? null : exportLogs,
                 label: Text(exportingLogs ? '正在导出…' : '导出日志')),
             Text(
-                draft.deepLogging != applied['deep_logging']
+                logSettingsChanged
                     ? '请先应用日志设置，再导出。'
                     : draft.deepLogging
                         ? 'ZIP 包含运行摘要、普通日志和深度日志'
@@ -451,7 +534,7 @@ class _EditorSettingsDialogState extends State<EditorSettingsDialog> {
                         color: exportResult! ? const Color(0xff83dfbb) : const Color(0xfff1ac9e)))),
         ],
         const SizedBox(height: 22),
-        if (widget.log != null) RunHistory(log: widget.log!),
+        if (widget.log != null) RunHistory(log: widget.log!, zone: draft.logTimeZone),
       ],
       if (page == 2) ...[
         section('Python 检查'),
@@ -539,7 +622,7 @@ class _EditorSettingsDialogState extends State<EditorSettingsDialog> {
       '检查 Python 类型 导入 变量 风格 拼写',
       '触控 操作 手机 保存 运行 节点图 键位 快捷键 macOS Windows',
       '模型 API AI 提供商 服务地址 密钥 学习问答',
-      '日志与诊断 深度日志 导出日志 错误 异常 耗时 运行记录 log',
+      '日志与诊断 深度日志 导出日志 错误 异常 耗时 运行记录 时间 日期 毫秒 时区 编码 UTC UTF-8 log',
     ];
     final query = search.text.trim().toLowerCase();
     final matches = titles.indexed.where((item) => keywords[item.$1].toLowerCase().contains(query)).toList();

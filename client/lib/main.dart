@@ -2405,21 +2405,18 @@ class _EditorPageState extends State<EditorPage> {
 
   Future<bool?> exportLogs() async {
     try {
-      final now = DateTime.now().toIso8601String();
-      final stamp = '${now.substring(0, 10)}-${now.substring(11, 19)}'
-          .replaceAll(':', '')
-          .replaceFirst('-', '')
-          .replaceFirst('-', '');
+      final zone = editorPreferences.logTimeZone;
+      final stamp = zone.format(DateTime.now()).replaceAll(':', '').replaceAll(' ', '_');
       final mobile = Platform.isAndroid || Platform.isIOS;
       final path = await FilePicker.platform.saveFile(
           dialogTitle: '导出日志',
           fileName: 'pyvis-logs-$stamp.zip',
           type: FileType.custom,
           allowedExtensions: const ['zip'],
-          bytes: mobile ? await sessionLog.export() : null);
+          bytes: mobile ? await sessionLog.export(zone: zone) : null);
       if (path == null) return null;
       if (!mobile) {
-        final bytes = await sessionLog.export();
+        final bytes = await sessionLog.export(zone: zone);
         if (Platform.isMacOS) {
           await const MethodChannel('dev.pyvis/source_file')
               .invokeMethod<void>('write', {'path': path, 'data': bytes});

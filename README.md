@@ -4,7 +4,7 @@
 
 Pyvis 是一款面向 Python 初学者和教学演示的图形化编辑器。你可以编写和运行代码，逐步观察变量如何变化、条件走了哪条分支、函数如何调用和返回。
 
-**v0.1.3 预览版** · [下载安装包](https://github.com/elviass/pyvis/releases/tag/v0.1.3) · [本版更新](docs/releases/v0.1.3.md)
+**v0.1.4 预览版** · [下载安装包](https://github.com/elviass/pyvis/releases/tag/v0.1.4) · [本版更新](docs/releases/v0.1.4.md)
 
 ![Pyvis 桌面版界面预览](docs/desktop-preview.png)
 
@@ -14,9 +14,9 @@ Pyvis 是一款面向 Python 初学者和教学演示的图形化编辑器。你
 
 | 平台 | 下载 | 安装方式 |
 | --- | --- | --- |
-| Windows x64 | [MSI 安装包](https://github.com/elviass/pyvis/releases/download/v0.1.3/Pyvis-0.1.3-win-x64.msi) · [便携 ZIP](https://github.com/elviass/pyvis/releases/download/v0.1.3/Pyvis-0.1.3-win-x64-portable.zip) | 运行 MSI，或完整解压 ZIP 后打开 `pyvis_editor.exe`。 |
-| macOS 12 及以上 | [DMG](https://github.com/elviass/pyvis/releases/download/v0.1.3/Pyvis-0.1.3-macos.dmg) | 打开磁盘映像，将 Pyvis 拖入「应用程序」。 |
-| Android 7.0 及以上 | [APK](https://github.com/elviass/pyvis/releases/download/v0.1.3/Pyvis-0.1.3-android.apk) | 支持 arm64-v8a 和 x86_64。若已安装调试签名版，请先备份文稿，再卸载旧版并安装此 APK。 |
+| Windows x64 | [MSI 安装包](https://github.com/elviass/pyvis/releases/download/v0.1.4/Pyvis-0.1.4-win-x64.msi) · [便携 ZIP](https://github.com/elviass/pyvis/releases/download/v0.1.4/Pyvis-0.1.4-win-x64-portable.zip) | 运行 MSI，或完整解压 ZIP 后打开 `pyvis_editor.exe`。 |
+| macOS 12 及以上 | [DMG](https://github.com/elviass/pyvis/releases/download/v0.1.4/Pyvis-0.1.4-macos.dmg) | 打开磁盘映像，将 Pyvis 拖入「应用程序」。 |
+| Android 7.0 及以上 | [APK](https://github.com/elviass/pyvis/releases/download/v0.1.4/Pyvis-0.1.4-android.apk) | 支持 arm64-v8a 和 x86_64。若已安装调试签名版，请先备份文稿，再卸载旧版并安装此 APK。 |
 
 Windows MSI 使用自签测试证书，附件 `windows-test.cer` 是供测试者核对签名的公开证书。macOS 使用 ad-hoc 签名，首次打开时系统可能提示无法验证开发者。
 
@@ -45,17 +45,34 @@ Windows MSI 使用自签测试证书，附件 `windows-test.cer` 是供测试者
 
 ## 查看日志与诊断
 
-打开 **设置 → 日志与诊断**，查看本次打开应用后的运行结果。点 **只看异常** 可以筛出出错的运行。手动停止会单独标记。演示运行的耗时包括运行前检查和等待你操作的时间。
+打开 **设置 → 日志与诊断**，查看本次启动后的运行记录。运行中会显示开始时间，结束后会补充结束时间和耗时。**只看异常** 会隐藏正常完成和手动停止的记录。
 
-- **导出日志** 会生成 ZIP 文件。解压后先看 `summary.txt`，用运行编号对照同一会话下的 `normal.jsonl`。导出包含最近 7 天内最多 5 次会话，界面上的筛选只影响显示。
-- 如果需要排查步骤或进程通信问题，勾选 **开启深度日志**，点 **应用**，再重现问题。导出时会包含已记录的 `deep.jsonl`。关闭并应用后，导出包会省略深度日志。
-- 日志使用文件编号和行号定位执行事件。需要回看源代码、输入输出和变量值时，请用 **保存执行记录**。分享执行记录前请检查其中的私人信息。
+在 **时间与编码 → 日志时区** 中，可以按城市、时区名称或 UTC 偏移搜索。默认跟随系统。选择后可先预览运行历史，点 **应用** 保存设置，再导出日志。
+
+| 记录项 | 显示示例 |
+| --- | --- |
+| 开始时间 | `2026-12-17 09:30:15.123 UTC+08:00` |
+| 结束时间 | `2026-12-17 09:30:16.456 UTC+08:00` |
+| 运行耗时 | `1333 毫秒` |
+
+时间旁的 UTC 偏移按事件发生时的时区规则计算。更换显示时区不会改变耗时。演示运行的耗时包含运行前检查和等待操作的时间。
+
+### 导出诊断日志
+
+点 **导出日志** 生成 ZIP。文件名包含日期、时间和 UTC 偏移。导出范围为最近 7 天内最多 5 次会话，界面筛选不影响导出内容。包内文本文件均使用 UTF-8 编码。
+
+- `summary.txt` 按所选时区显示导出时间和运行记录。可以先在这里找到出错的会话和运行编号。
+- `normal.jsonl` 保留原始 UTC 时间戳，末尾的 `Z` 表示 UTC。按同一会话的运行编号查找对应事件。
+- `deep.jsonl` 用于排查执行步骤和进程通信。先勾选 **开启深度日志** 并点 **应用**，再重现问题。关闭并应用后，后续导出会省略此文件。
+- `manifest.json` 标明文本编码、原始日志时区、摘要时区设置以及导出时的 UTC 偏移。
+
+日志使用文件编号和行号定位执行事件。需要回看源代码、输入输出和变量值时，请用 **保存执行记录**。分享执行记录前请检查其中的私人信息。
 
 ## 从源码构建
 
 构建需要 Flutter 和 Python 3.12 及以上，以及相应平台的构建工具。首次构建需要下载依赖和内置运行环境。
 
-推送 `v0.1.3` 这类版本标签会启动 `Publish Pyvis release`。工作流从标签读取版本号，并用该提交的 Git 历史提交数作为统一构建号，临时写入构建机上的 `client/pubspec.yaml`。三个平台都构建成功后，工作流自动生成发布说明，并将安装包上传到 GitHub Releases。请在上一版之后的新提交上打发布标签，让构建号随发布递增。手动从分支运行单平台工作流时使用该分支的 `pubspec.yaml` 版本，安装包可从该次运行的构建产物下载。
+推送 `v0.1.4` 这类版本标签会启动 `Publish Pyvis release`。工作流从标签读取版本号，并用该提交的 Git 历史提交数作为统一构建号，临时写入构建机上的 `client/pubspec.yaml`。三个平台都构建成功后，工作流自动生成发布说明，并将安装包上传到 GitHub Releases。请在上一版之后的新提交上打发布标签，让构建号随发布递增。手动从分支运行单平台工作流时使用该分支的 `pubspec.yaml` 版本，安装包可从该次运行的构建产物下载。
 
 **Android**（Android SDK / NDK）
 

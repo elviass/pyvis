@@ -1,3 +1,4 @@
+import 'log_time_zone.dart';
 import 'python_hint.dart';
 import 'package:material_ui/material_ui.dart';
 import 'pyvis_theme.dart';
@@ -5,7 +6,8 @@ import 'session_log.dart';
 
 class RunHistory extends StatefulWidget {
   final SessionLog log;
-  const RunHistory({super.key, required this.log});
+  final LogTimeZone zone;
+  const RunHistory({super.key, required this.log, this.zone = LogTimeZone.system});
   @override
   State<RunHistory> createState() => _RunHistoryState();
 }
@@ -41,7 +43,10 @@ class _RunHistoryState extends State<RunHistory> {
                     icon: Icon(failuresOnly ? Icons.list : Icons.filter_list, size: 16),
                     label: Text(failuresOnly ? '显示全部' : '只看异常 (${failed.length})')),
               ]),
-          if (log.runId != null) Text('第 ${log.runId} 次运行尚未结束', style: muted),
+          if (log.runId != null) ...[
+            Text('第 ${log.runId} 次运行尚未结束', style: muted),
+            Text('开始时间  ${widget.zone.format(log.runStart)}', style: muted),
+          ],
           DecoratedBox(
               decoration: BoxDecoration(
                   color: PyvisColors.canvas,
@@ -92,9 +97,13 @@ class _RunHistoryState extends State<RunHistory> {
               child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             Wrap(spacing: 10, alignment: WrapAlignment.spaceBetween, children: [
               Text(run.result, style: TextStyle(color: color, fontWeight: FontWeight.w600, fontSize: 13)),
-              Text(run.time, style: muted)
+              Text('运行耗时  ${run.duration}', style: muted)
             ]),
-            Text('#${run.entry['run_id']}  ${run.mode} · ${run.detail}', style: muted),
+            Text('#${run.entry['run_id']}  ${run.mode}${run.detail.isEmpty ? '' : ' · ${run.detail}'}',
+                style: muted),
+            const SizedBox(height: 4),
+            Text('开始时间  ${widget.zone.format(run.start)}', style: muted),
+            Text('结束时间  ${widget.zone.format(run.end)}', style: muted),
             if (hint != null)
               Padding(
                   padding: const EdgeInsets.only(top: 4),

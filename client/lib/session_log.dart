@@ -9,6 +9,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart' show ChangeNotifier;
 import 'package:path/path.dart' as p;
 
+import 'log_time_zone.dart';
+
 typedef LogEntry = Map<String, Object?>;
 
 class RunReport {
@@ -20,7 +22,27 @@ class RunReport {
       : entry['demo'] == false
           ? '直接运行'
           : '运行';
-  String get time => DateTime.tryParse('${entry['time']}')?.toLocal().toString().substring(11, 19) ?? '—';
+  DateTime? get end => DateTime.tryParse('${entry['time']}');
+  DateTime? get start => DateTime.tryParse('${entry['started_at']}');
+  String get duration => entry['duration_ms'] is int ? "${entry['duration_ms']} 毫秒" : '—';
+
+  static List<RunReport> fromEvents(Iterable<LogEntry> events) {
+    // Older sessions only stored the start on the matching request.
+    final starts = <int, String>{};
+    final reports = <RunReport>[];
+    for (final event in events) {
+      final id = event['run_id'];
+      if (event['event'] == 'run_requested' && id is int && event['time'] is String) {
+        starts[id] = event['time'] as String;
+      } else if (event['event'] == 'run_result') {
+        final start = starts.remove(id);
+        reports.add(RunReport(
+            start != null && event['started_at'] == null ? {...event, 'started_at': start} : event));
+      }
+    }
+    return reports.reversed.toList();
+  }
+
   bool get completed => entry['result'] == 'completed';
   bool get failed => !const {
         'completed',
@@ -53,10 +75,13 @@ class RunReport {
         if (entry['error_type'] != null) entry['error_type'],
         if (entry['exit_code'] is int) '退出码 ${entry['exit_code']}',
         if (entry['output_truncated'] == true) '输出已截断',
-        if (entry['duration_ms'] is int) '${entry['duration_ms']} 毫秒',
       ].join(' · ');
-  String get summary =>
-      '${DateTime.tryParse('${entry['time']}')?.toLocal().toString().split(' ').first ?? ''} $time  #${entry['run_id']}  $mode  $result  $detail';
+
+  String summary(LogTimeZone zone) =>
+      '#${entry['run_id']}  $mode  $result${detail.isEmpty ? '' : '  $detail'}\n'
+      '  开始时间  ${zone.format(start)}\n'
+      '  结束时间  ${zone.format(end)}\n'
+      '  运行耗时  $duration';
 }
 
 class SessionLog extends ChangeNotifier {
@@ -112,8 +137,7 @@ class SessionLog extends ChangeNotifier {
   bool _diskError = false, _demo = false;
   bool get diskAvailable => _directory != null && !_diskError;
   int get dropped => _droppedNormal + (_deep ? _droppedDetails : 0);
-  List<RunReport> get runs =>
-      _normal.where((e) => e['event'] == 'run_result').map(RunReport.new).toList().reversed.toList();
+  List<RunReport> get runs => RunReport.fromEvents(_normal);
   int _lastDeepWrite = -2000;
   bool _deep = false;
   int _droppedNormal = 0;
@@ -121,7 +145,9 @@ class SessionLog extends ChangeNotifier {
   int _sequence = 100;
   int _nextRun = 0;
   int? _run;
-  int _runStarted = 0;
+  int _runStartTick = 0;
+  DateTime? _runStart;
+  DateTime? get runStart => _runStart;
   String _exitStatus = 'running';
 
   set deep(bool enabled) => _deep = enabled;
@@ -196,8 +222,9 @@ class SessionLog extends ChangeNotifier {
     finishRun('superseded');
     _demo = demo;
     _run = ++_nextRun;
-    _runStarted = _clock.elapsedMilliseconds;
-    record('run_requested', {'demo': demo});
+    _runStartTick = _clock.elapsedMilliseconds;
+    _runStart = DateTime.now().toUtc();
+    record('run_requested', {'demo': demo, 'time': _runStart!.toIso8601String()});
     notifyListeners();
   }
 
@@ -205,11 +232,13 @@ class SessionLog extends ChangeNotifier {
     if (_run == null) return;
     record('run_result', {
       'result': result,
+      'started_at': _runStart!.toIso8601String(),
       'demo': _demo,
-      'duration_ms': _clock.elapsedMilliseconds - _runStarted,
+      'duration_ms': _clock.elapsedMilliseconds - _runStartTick,
       ...fields,
     });
     _run = null;
+    _runStart = null;
     notifyListeners();
   }
 
@@ -273,7 +302,7 @@ class SessionLog extends ChangeNotifier {
   void _append(ListQueue<LogEntry> entries, String event, LogEntry fields, bool attachRun) {
     entries.add({
       'seq': ++_sequence,
-      'time': DateTime.now().toUtc().toIso8601String(),
+      'time': fields['time'] ?? DateTime.now().toUtc().toIso8601String(),
       'event': event,
       if (attachRun && _run != null) 'run_id': _run,
       ...fields,
@@ -432,13 +461,17 @@ class SessionLog extends ChangeNotifier {
     return reports;
   }
 
-  Future<Uint8List> export() async {
+  Future<Uint8List> export({LogTimeZone zone = LogTimeZone.system}) async {
     await initialize();
     await flush();
     final deepEnabled = _deep;
     final archive = Archive();
     final sessions = <LogEntry>[];
-    final summary = StringBuffer('Pyvis 运行摘要（本地时间）\n');
+    final exportedAt = DateTime.now().toUtc();
+    final summary = StringBuffer('Pyvis 运行摘要 · UTF-8\n')
+      ..writeln('显示时区  ${zone.label}（每条记录均标注当时的 UTC 偏移）')
+      ..writeln('导出时间  ${zone.format(exportedAt)}')
+      ..writeln('原始日志时区  UTC（Z）');
     void add(String name, String content) {
       final bytes = utf8.encode(content);
       archive.addFile(ArchiveFile(name, bytes.length, bytes));
@@ -498,10 +531,10 @@ class SessionLog extends ChangeNotifier {
         'dropped_normal': current ? _droppedNormal : state['dropped_normal'] ?? 0,
         if (deepEnabled) 'dropped_deep': current ? _droppedDetails : state['dropped_deep'] ?? 0,
       });
-      final runs = normal.where((e) => e['event'] == 'run_result').map(RunReport.new).toList();
+      final runs = RunReport.fromEvents(normal);
       summary.writeln('\n${current ? '当前会话' : '历史会话'}  $id  ·  ${runs.length} 次运行');
-      for (final run in runs.reversed) {
-        summary.writeln(run.summary);
+      for (final run in runs) {
+        summary.writeln(run.summary(zone));
       }
       add('sessions/$id/normal.jsonl', _jsonl(normal));
       if (deep.isNotEmpty) add('sessions/$id/deep.jsonl', _jsonl(deep));
@@ -511,7 +544,11 @@ class SessionLog extends ChangeNotifier {
         'manifest.json',
         jsonEncode({
           'format_version': 1,
-          'exported_at': DateTime.now().toUtc().toIso8601String(),
+          'exported_at': exportedAt.toIso8601String(),
+          'encoding': 'UTF-8',
+          'time_zone': 'UTC',
+          'summary_time_zone': zone.id,
+          'summary_utc_offset_at_export': zone.offset(exportedAt),
           'level': deepEnabled ? 'deep' : 'normal',
           'sessions': sessions,
         }));
